@@ -225,7 +225,9 @@ def publish(repo, directory, api):
     release_id = existing['id']
     for path in assets:
         upload_asset(api, target, release_id, path)
-    latest = components_fingerprint(components_snapshot(api, config)) == result['fingerprint']
+    main = require_json(api, f'/repos/{target}/git/ref/heads/main')
+    latest = (main.get('object', {}).get('sha') == result['maintenance_sha']
+              and components_fingerprint(components_snapshot(api, config)) == result['fingerprint'])
     code, release = api.request('PATCH', f'/repos/{target}/releases/{release_id}',
         {'draft': False, 'prerelease': False, 'body': notes, 'make_latest': 'true' if latest else 'false'})
     if code != 200 or release.get('draft') is not False:

@@ -25,7 +25,7 @@ ghcr.io/eternalsunlhx/univer-community:workspace-vX.Y.Z-build.N
 
 [release-config.json](release-config.json) 列出 **13 个官方上游发布源**：Workspace、Univer、Yjs、ExcelJS、fflate、fast-xml-parser、Express、ws、Pino、pino-http、prom-client、React、Node.js。
 
-GitHub Actions 每小时检查这些仓库的正式 Release，忽略草稿和预发布。任一组件版本或发布身份变化都会触发候选构建，不只监听 Workspace。所有耦合的 `@univerjs/*` 包使用同一个精确 SDK 版本。
+GitHub Actions 每小时检查这些仓库的正式 Release，忽略草稿和预发布。任一组件出现新的稳定版本都会触发候选构建，不只监听 Workspace；同一版本的标签或发布身份被改写时会停止并要求人工核实。所有耦合的 `@univerjs/*` 包使用同一个精确 SDK 版本。
 
 候选版本必须通过兼容补丁、依赖边界、类型检查、测试、生产构建及容器验证，才会发布镜像和 `linux/amd64` 离线镜像包。Release 会按发生变化的组件提供官方更新说明与链接，并列出本次社区适配内容、验证结果及构建身份。发布复用已验证的镜像字节，不重新构建另一份产物。
 

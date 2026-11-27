@@ -30,6 +30,26 @@ class NoWritesApi:
         raise AssertionError('Invalid metadata must be rejected before any publication API request')
 
 
+class DraftApi:
+    token = 'unused-fixture-token'
+
+    def __init__(self, target, tag, existing_body=None):
+        self.target, self.tag, self.existing_body = target, tag, existing_body
+        self.calls = []
+
+    def request(self, method, path, data=None):
+        self.calls.append((method, path, data))
+        if method == 'GET' and path == f'/repos/{self.target}/releases/tags/{self.tag}':
+            if self.existing_body is None:
+                return 404, None
+            return 200, {'id': 22, 'tag_name': self.tag, 'draft': True, 'body': self.existing_body}
+        if method == 'GET' and path == f'/repos/{self.target}/git/ref/tags/{self.tag}':
+            return 404, None
+        if method == 'POST' and path == f'/repos/{self.target}/releases':
+            return 201, {'id': 22, **data}
+        raise AssertionError('Unexpected API request in disposable publication fixture')
+
+
 class PublishTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -86,7 +106,7 @@ class PublishTests(unittest.TestCase):
         self.write(self.directory / 'smoke-image.json', self.smoke)
 
     def readonly_run(self, *args, **kwargs):
-        self.assertEqual(args, ('git', 'rev-parse', 'HEAD'), 'No Docker or other production command may run for invalid metadata')
+        self.assertEqual(args, ('git', '-C', str(self.repo), 'rev-parse', 'HEAD'), 'No Docker or other production command may run for invalid metadata')
         return MAINTENANCE
 
     def verify(self, result=None):
@@ -103,6 +123,19 @@ class PublishTests(unittest.TestCase):
 
     def complete(self, value=None):
         return {**copy.deepcopy(value or self.result), 'status': 'complete', 'image_digest': IMAGE_DIGEST}
+
+    def pending_body(self, **changes):
+        seal = {key: self.result[key] for key in ('archive_sha256', 'maintenance_sha', 'fingerprint', 'image_id', 'run_id')}
+        seal.update(changes)
+        return publish.PENDING_PREFIX + json.dumps(seal, sort_keys=True, separators=(',', ':')) + ' -->'
+
+    def run_until_load(self, api, *args, **kwargs):
+        if args[0] == 'git':
+            return self.readonly_run(*args, **kwargs)
+        if args[:2] == ('docker', 'load'):
+            api.calls.append(('DOCKER_LOAD', args, None))
+            raise RuntimeError('Fixture stopped before any Docker write')
+        raise AssertionError('No login, push, or real Docker command is allowed in this fixture')
 
     def test_exact_verified_archive_and_receipts_are_accepted(self):
         self.assertEqual(self.verify(), self.directory / self.result['archive_filename'])
@@ -156,6 +189,52 @@ class PublishTests(unittest.TestCase):
     def test_verification_receipt_cannot_reuse_another_images_pass(self):
         self.verification['image_id'] = 'sha256:' + 'f' * 64
         self.assert_rejected_without_publication()
+
+    def test_draft_reserves_exact_verified_bytes_before_any_docker_write(self):
+        api = DraftApi(self.config['repository'], self.result['release_tag'])
+        with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=lambda *args, **kwargs: self.run_until_load(api, *args, **kwargs)):
+            with self.assertRaisesRegex(RuntimeError, 'Fixture stopped'):
+                publish.publish(self.repo, self.directory, api)
+        reservations = [call for call in api.calls if call[0] == 'POST']
+        self.assertEqual(len(reservations), 1)
+        self.assertTrue(reservations[0][2]['draft'])
+        self.assertEqual(reservations[0][2]['body'], self.pending_body())
+        self.assertLess(api.calls.index(reservations[0]), next(index for index, call in enumerate(api.calls) if call[0] == 'DOCKER_LOAD'))
+
+    def test_matching_pending_draft_resumes_the_same_bytes_without_replacing_the_seal(self):
+        api = DraftApi(self.config['repository'], self.result['release_tag'], self.pending_body())
+        with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=lambda *args, **kwargs: self.run_until_load(api, *args, **kwargs)):
+            with self.assertRaisesRegex(RuntimeError, 'Fixture stopped'):
+                publish.publish(self.repo, self.directory, api)
+        self.assertEqual([call for call in api.calls if call[0] not in ('GET', 'DOCKER_LOAD')], [])
+        self.assertEqual(len([call for call in api.calls if call[0] == 'DOCKER_LOAD']), 1)
+
+    def test_draft_for_other_bytes_or_run_is_rejected_without_docker_or_release_writes(self):
+        for field, value in [('archive_sha256', 'f' * 64), ('image_id', 'sha256:' + 'f' * 64),
+                             ('fingerprint', 'f' * 64), ('maintenance_sha', 'f' * 40), ('run_id', 502)]:
+            with self.subTest(field=field):
+                api = DraftApi(self.config['repository'], self.result['release_tag'], self.pending_body(**{field: value}))
+                with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=self.readonly_run):
+                    with self.assertRaisesRegex(ValueError, 'draft'):
+                        publish.publish(self.repo, self.directory, api)
+                self.assertTrue(all(call[0] == 'GET' for call in api.calls))
+
+    def test_previous_changelog_receipt_is_found_after_a_full_page_of_drafts(self):
+        receipt = self.complete()
+        draft_page = [{'id': number, 'draft': True, 'tag_name': f'draft-{number}'} for number in range(100)]
+        previous = {'draft': False, 'tag_name': 'workspace-v0.7.1-build.4',
+                    'body': common.RECEIPT_PREFIX + json.dumps(receipt) + ' -->'}
+        calls = []
+
+        class HistoryApi:
+            def request(inner, method, path, data=None):
+                calls.append((method, path))
+                if method != 'GET':
+                    raise AssertionError('Changelog history is read-only')
+                return 200, draft_page if path.endswith('page=1') else [previous]
+
+        self.assertEqual(publish.previous_receipt(HistoryApi(), self.config['repository'], self.result['release_tag']), receipt)
+        self.assertEqual(len(calls), 2)
 
     def test_notes_show_only_changed_component_with_its_official_release_and_compare_links(self):
         previous = self.complete()
