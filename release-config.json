@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "repository": "EternalSunLhx/Univer-Community-Publish",
+  "upstream": "dream-num/univer-workspace",
+  "workflow": "synology-release.yml",
+  "image": "ghcr.io/eternalsunlhx/univer-community",
+  "platform": "linux/amd64",
+  "components": [
+    { "id": "workspace", "name": "Workspace 文件、账号与权限服务", "repository": "dream-num/univer-workspace", "packages": [], "tag_pattern": "v([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "univer", "name": "Univer 开源编辑器及全部功能预设", "repository": "dream-num/univer", "packages": ["@univerjs/*"], "tag_pattern": "v([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "yjs", "name": "Yjs 多人协同", "repository": "yjs/yjs", "packages": ["yjs"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "exceljs", "name": "ExcelJS 格式转换", "repository": "exceljs/exceljs", "packages": ["exceljs"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "fflate", "name": "XLSX ZIP 读写", "repository": "101arrowz/fflate", "packages": ["fflate"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "xml", "name": "XLSX XML 解析", "repository": "NaturalIntelligence/fast-xml-parser", "packages": ["fast-xml-parser"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "express", "name": "HTTP 服务", "repository": "expressjs/express", "packages": ["express"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "ws", "name": "WebSocket 同步通道", "repository": "websockets/ws", "packages": ["ws"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "pino", "name": "服务日志", "repository": "pinojs/pino", "packages": ["pino"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "pino-http", "name": "HTTP 请求日志", "repository": "pinojs/pino-http", "packages": ["pino-http"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "metrics", "name": "运行指标", "repository": "prometheus/client_js", "packages": ["prom-client"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "react", "name": "界面渲染", "repository": "react/react", "packages": ["react", "react-dom"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "node", "name": "Node.js 运行时", "repository": "nodejs/node", "packages": [], "tag_pattern": "v([0-9]+\\.[0-9]+\\.[0-9]+)" }
+  ]
+}

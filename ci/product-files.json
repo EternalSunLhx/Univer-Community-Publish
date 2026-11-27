@@ -1,0 +1,679 @@
+{
+  "formatVersion": 1,
+  "upstream": {
+    "repository": "dream-num/univer-workspace",
+    "releaseTag": "v0.7.1",
+    "releaseUrl": "https://github.com/dream-num/univer-workspace/releases/tag/v0.7.1",
+    "tagObject": "272c66da0b4686652e56622c8955cc121044c7d0",
+    "commit": "b7e47695fca79c3fd69d50312d2f952dec88f39d"
+  },
+  "compatibility": {
+    "sourceBaseCommit": "647f672a0fdddb39ccc0290c3d96911d59c8246c",
+    "unreleasedCommitsAfterStable": 307,
+    "stableSqliteSchemaVersion": 25,
+    "baseSqliteSchemaVersion": 36,
+    "targetSqliteSchemaVersion": 37,
+    "testedSdkVersion": "1.6.1",
+    "strategy": "Extract only these product files from the verified official stable release, then apply the closed patch. The patch explicitly forward-ports the required newer upstream product APIs before applying Community GitLab and dependency-boundary changes.",
+    "futureReleases": "A new upstream tag must pass strict patch application and all build, source-boundary, database and application tests. Stop on conflicts or contract changes; this patch is not automatically compatible with arbitrary future Workspace releases.",
+    "databasePolicy": "Community opens only its own V37 database or creates a fresh one; it does not migrate original Workspace V25-V36 databases."
+  },
+  "patch": {
+    "path": "patches/workspace-community.patch",
+    "sha256": "5d4a47fdd83c7c607c11eff57d92419a1ceb6f8400f83a0a82db9abe656b195a",
+    "changedFiles": 48,
+    "bytes": 231962
+  },
+  "hashEncoding": "SHA-256 of UTF-8 source bytes with CRLF normalized to LF",
+  "productFiles": [
+    "apps/workspace/server/src/db/sign-in-codes.ts",
+    "apps/workspace/server/src/db/sqlite/access/access.repository.ts",
+    "apps/workspace/server/src/db/sqlite/access/resource-target.ts",
+    "apps/workspace/server/src/db/sqlite/blobs/blobs.repository.ts",
+    "apps/workspace/server/src/db/sqlite/connection.ts",
+    "apps/workspace/server/src/db/sqlite/identity/identity.repository.ts",
+    "apps/workspace/server/src/db/sqlite/nodes/nodes.repository.ts",
+    "apps/workspace/server/src/db/sqlite/permissions/permissions.repository.ts",
+    "apps/workspace/server/src/db/sqlite/schema.sql",
+    "apps/workspace/server/src/db/sqlite/spaces/space-pins.repository.ts",
+    "apps/workspace/server/src/db/sqlite/spaces/space-views.ts",
+    "apps/workspace/server/src/db/sqlite/spaces/spaces.repository.ts",
+    "apps/workspace/server/src/db/sqlite/trash/trash.repository.ts",
+    "apps/workspace/server/src/integrations/blob/blob-http.ts",
+    "apps/workspace/server/src/integrations/blob/blob-store.ts",
+    "apps/workspace/server/src/integrations/email/email-sender.ts",
+    "apps/workspace/server/src/integrations/email/index.ts",
+    "apps/workspace/server/src/logging/logger.ts",
+    "apps/workspace/server/src/middleware/errors.ts",
+    "apps/workspace/server/src/middleware/logging.ts",
+    "apps/workspace/server/src/middleware/loop-metrics.ts",
+    "apps/workspace/server/src/modules/access/access.repository.ts",
+    "apps/workspace/server/src/modules/access/access.service.ts",
+    "apps/workspace/server/src/modules/access/access.types.ts",
+    "apps/workspace/server/src/modules/access/ceilings.ts",
+    "apps/workspace/server/src/modules/access/index.ts",
+    "apps/workspace/server/src/modules/blobs/blobs.repository.ts",
+    "apps/workspace/server/src/modules/blobs/blobs.service.ts",
+    "apps/workspace/server/src/modules/blobs/blobs.types.ts",
+    "apps/workspace/server/src/modules/blobs/html-view-guard.ts",
+    "apps/workspace/server/src/modules/identity/access-token.repository.ts",
+    "apps/workspace/server/src/modules/identity/access-tokens.ts",
+    "apps/workspace/server/src/modules/identity/agent-activity.ts",
+    "apps/workspace/server/src/modules/identity/agent-claims.ts",
+    "apps/workspace/server/src/modules/identity/anonymous-user.ts",
+    "apps/workspace/server/src/modules/identity/client-metadata-document.ts",
+    "apps/workspace/server/src/modules/identity/discord-oauth.ts",
+    "apps/workspace/server/src/modules/identity/display-name.ts",
+    "apps/workspace/server/src/modules/identity/email-login-mail.ts",
+    "apps/workspace/server/src/modules/identity/github-oauth.ts",
+    "apps/workspace/server/src/modules/identity/gitlab-oauth.ts",
+    "apps/workspace/server/src/modules/identity/google-oauth.ts",
+    "apps/workspace/server/src/modules/identity/identity.repository.ts",
+    "apps/workspace/server/src/modules/identity/identity.router.ts",
+    "apps/workspace/server/src/modules/identity/identity.service.ts",
+    "apps/workspace/server/src/modules/identity/identity.types.ts",
+    "apps/workspace/server/src/modules/identity/index.ts",
+    "apps/workspace/server/src/modules/identity/mcp-oauth.ts",
+    "apps/workspace/server/src/modules/identity/oauth-authorization-router.ts",
+    "apps/workspace/server/src/modules/identity/oauth-clients.ts",
+    "apps/workspace/server/src/modules/identity/principal-category.ts",
+    "apps/workspace/server/src/modules/identity/session-token.ts",
+    "apps/workspace/server/src/modules/identity/source-rate-limiter.ts",
+    "apps/workspace/server/src/modules/identity/write-source.ts",
+    "apps/workspace/server/src/modules/nodes/index.ts",
+    "apps/workspace/server/src/modules/nodes/nodes.errors.ts",
+    "apps/workspace/server/src/modules/nodes/nodes.repository.ts",
+    "apps/workspace/server/src/modules/nodes/nodes.router.ts",
+    "apps/workspace/server/src/modules/nodes/nodes.service.ts",
+    "apps/workspace/server/src/modules/nodes/nodes.types.ts",
+    "apps/workspace/server/src/modules/permissions/index.ts",
+    "apps/workspace/server/src/modules/permissions/permissions.policy.ts",
+    "apps/workspace/server/src/modules/permissions/permissions.repository.ts",
+    "apps/workspace/server/src/modules/permissions/permissions.router.ts",
+    "apps/workspace/server/src/modules/permissions/permissions.service.ts",
+    "apps/workspace/server/src/modules/permissions/permissions.types.ts",
+    "apps/workspace/server/src/modules/resources/resources.types.ts",
+    "apps/workspace/server/src/modules/spaces/space-pins.repository.ts",
+    "apps/workspace/server/src/modules/spaces/space-slug.ts",
+    "apps/workspace/server/src/modules/spaces/spaces.errors.ts",
+    "apps/workspace/server/src/modules/spaces/spaces.repository.ts",
+    "apps/workspace/server/src/modules/spaces/spaces.router.ts",
+    "apps/workspace/server/src/modules/spaces/spaces.service.ts",
+    "apps/workspace/server/src/modules/spaces/spaces.types.ts",
+    "apps/workspace/server/src/modules/trash/trash.errors.ts",
+    "apps/workspace/server/src/modules/trash/trash.repository.ts",
+    "apps/workspace/server/src/modules/trash/trash.router.ts",
+    "apps/workspace/server/src/modules/trash/trash.service.ts",
+    "apps/workspace/server/src/modules/trash/trash.types.ts"
+  ],
+  "fileDetails": [
+    {
+      "path": "apps/workspace/server/src/db/sign-in-codes.ts",
+      "role": "upstream-main-addition",
+      "sha256": "f7019e6c9b281df31aba768f3cc0c04e1bd8b9afc63bdbfebecefa59c1744a36",
+      "bytes": 2646,
+      "presentInStable": false
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/access/access.repository.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "94513b7f0b32955c76894cadd7d33cae338fb0d9ddbeeb1a050b083d79679140",
+      "bytes": 21489,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/access/resource-target.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "49b9631b23a9a36b48103a5a9b2115ede16aac21d2038e23720f8e60c697cbe2",
+      "bytes": 1736,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/blobs/blobs.repository.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "4af315d4bb632e684ee58c34b1c543274b106878a8d384ec9ae9d487fdc273bf",
+      "bytes": 24661,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/connection.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "063b3fc14ba91fd412040636e1961e389a7db330b31c0c3cdff8bd4ac300ea22",
+      "bytes": 2036,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/identity/identity.repository.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "fb18edc8ec548294a7e6dc0940b972cc80122757954343dec79accb1051b8106",
+      "bytes": 32954,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/nodes/nodes.repository.ts",
+      "role": "upstream-stable",
+      "sha256": "5c4f70eb9ea093dc67ec837ffff3c28fbd3932c5ea9712e92e16956c05efb3ee",
+      "bytes": 6848,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/permissions/permissions.repository.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "ddaa286c79680faffc83b64a4e18f2a9f859c6b4c7c8df6e63a1c100c1ffdbb2",
+      "bytes": 14398,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/schema.sql",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "d2365bc8477263d05195fdfc3c43ac53c8013402e012ed944ef37dd74eb97054",
+      "bytes": 34077,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/spaces/space-pins.repository.ts",
+      "role": "upstream-stable",
+      "sha256": "3ed9aca2a923c93c79e02e433d8a677af65c7a0c219d0f7071ca488f9189ae31",
+      "bytes": 2011,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/spaces/space-views.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "6f73a5d797b733a144e247f1ac97fb24ddfda5ab88d0ce7a389facf6d1750def",
+      "bytes": 3395,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/spaces/spaces.repository.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "36dc1533215702fd254a6f3bc086f265d5b1375c675a59e7f440126583a0ac30",
+      "bytes": 5596,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/db/sqlite/trash/trash.repository.ts",
+      "role": "upstream-stable",
+      "sha256": "c75e234d7f7c27e2c03b159a1fd75be55b572e0c5bb372da46e32199b0b6b05f",
+      "bytes": 13530,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/integrations/blob/blob-http.ts",
+      "role": "upstream-stable",
+      "sha256": "e05a4269857c61d1ed8e0467ae090bcdec3e14307849e574e49cfa0b3a8f60b6",
+      "bytes": 2011,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/integrations/blob/blob-store.ts",
+      "role": "upstream-stable",
+      "sha256": "0684368a6c87ff490bf73a845f76daee7529480eed271181de324007ac68079e",
+      "bytes": 6641,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/integrations/email/email-sender.ts",
+      "role": "upstream-stable",
+      "sha256": "b4ba367472c0f17b305888a14d52e92d8326a41183874c08bdfaa96c0fe85e5e",
+      "bytes": 2395,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/integrations/email/index.ts",
+      "role": "upstream-stable",
+      "sha256": "f4c075e012cbe41f08f71fdccf0b97f8442ee67219365b02f784b3971079a655",
+      "bytes": 213,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/logging/logger.ts",
+      "role": "upstream-stable",
+      "sha256": "edde1a3c5af0e2b195306caa06a84ebd1daf095c1486f5b7a97237a4d8a9c566",
+      "bytes": 346,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/middleware/errors.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "be343814ab8d93c45e9b4c9112a400d0a4b62f009c5a53a6ea1f6c5b17dc91bc",
+      "bytes": 3622,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/middleware/logging.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "ffd23e3cb9bba10ee0caccde9947c3e82ca2ba0b9ef4e8d67fda16f076a5c14a",
+      "bytes": 2188,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/middleware/loop-metrics.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "c0d22f8e07adc219de39d9ae1b7695c9ec6144f90d1533cf2f511530d93a15a2",
+      "bytes": 3239,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/access/access.repository.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "d8000b16133524bdc9edb8e1d06cf3d4797b8d536a59ba9f699264e93d9dff54",
+      "bytes": 3221,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/access/access.service.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "0bb24872405135981b7ebd049717d04d042188e3444e3c776728ec2058c8322e",
+      "bytes": 12670,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/access/access.types.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "ad00d07d64754d108edd885a8bf99c629e6a510e3b0db69527125732dd265da6",
+      "bytes": 3454,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/access/ceilings.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "6d41b3b0f79a7e7f29925631f41e2e2c6bf7d3ed4c1f1fcbf6fbb74b664e1953",
+      "bytes": 10269,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/access/index.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "0ff46af36bcc54e7aeb1e0eb07f34adf4396ada9bf95040ce666d87cd67778d2",
+      "bytes": 1012,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/blobs/blobs.repository.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "d7f7c7bc88588bc35ac2d0b4fa6dbe7f2afc32a87a46b23e9ccef7eb033f0692",
+      "bytes": 4806,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/blobs/blobs.service.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "cc4bd0359e9ade8d57f976b988fd24505affcf8fcee5121e772d8924c1b72da0",
+      "bytes": 18361,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/blobs/blobs.types.ts",
+      "role": "community-patch",
+      "sha256": "8206f6770902841cebd334f7cf5524788cebb2a836581d9a09f17d86353c964a",
+      "bytes": 1265,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/blobs/html-view-guard.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "10547abb9beff60176a457dcc788012f19db4083ac6622a35c04e6fd8c680ae0",
+      "bytes": 730,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/access-token.repository.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "2438fca82a83ca81480d4390701aeb7e2e8e237abd0a2bedebca1b08e785606c",
+      "bytes": 2243,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/access-tokens.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "501939ece4a3e7f6557a6e66068e0ac333cc176fa7aa156dc92b9d6fafbd38bd",
+      "bytes": 9803,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/agent-activity.ts",
+      "role": "upstream-stable",
+      "sha256": "e9eb11c6461fb01932410fc47e2da9d16e95dad17606a19a876ddba8a7c07971",
+      "bytes": 748,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/agent-claims.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "92899a853d6a48cec496d07f2a85b82e1dc883ee29586ce91a64e86a11e2f970",
+      "bytes": 5451,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/anonymous-user.ts",
+      "role": "upstream-stable",
+      "sha256": "7f32a31c082111b9fda0f043833851f261235cd749359aa9e5e5ddcf64173a8c",
+      "bytes": 142,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/client-metadata-document.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "b627ef46ad4d59b358b3f104a8014ac2963641a6acccc23edadfdc739c0937e2",
+      "bytes": 14710,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/discord-oauth.ts",
+      "role": "upstream-stable",
+      "sha256": "4320e419f5d7b52be7affd4fe0e67fbd35961c43d4d88e5d5bb0e57b320c74ea",
+      "bytes": 2923,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/display-name.ts",
+      "role": "upstream-stable",
+      "sha256": "1c2cf78773c55f70257c6fbf8adcb4cd1efabeff8d56a3e3f3b350cfeffcaf09",
+      "bytes": 5292,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/email-login-mail.ts",
+      "role": "upstream-stable",
+      "sha256": "214fb943949d3eabb76ac85914a327536258a2b0b4df3c67d1b0e18940ac0b66",
+      "bytes": 1669,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/github-oauth.ts",
+      "role": "upstream-stable",
+      "sha256": "c8b77d0f75bfaaa62db0bd62d1813abde67a2ce45c9e022430eba215682b1fcb",
+      "bytes": 4508,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/gitlab-oauth.ts",
+      "role": "community-addition",
+      "sha256": "476c8f9bfddd03d50acf93ffb60c439e022170a114727ccdcd0b7ebff019d177",
+      "bytes": 4349,
+      "presentInStable": false
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/google-oauth.ts",
+      "role": "upstream-stable",
+      "sha256": "263eecca6e64175c1659c0f7bdf327e62bd77d665752a3f418d1114d60b9e1f8",
+      "bytes": 3595,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/identity.repository.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "6d4803baf59507701af8c08739b312711ea6f34db1f5bae6ce5be5c8ceebcb79",
+      "bytes": 11014,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/identity.router.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "ed4ddbf461b9809fcad0df0595ea3316b073dd48c7ae2c811b69c0a13165dab9",
+      "bytes": 23359,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/identity.service.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "a59e31755c8a0dfbad2353b8039208939a75432c70feb4b1fab3779821d7651c",
+      "bytes": 54846,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/identity.types.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "b13bb7dee09725e31405825a1b3b77864d7e78d401e217084623636588ee9185",
+      "bytes": 5963,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/index.ts",
+      "role": "upstream-main-forward-port-and-community-patch",
+      "sha256": "01bc5d34592ddf2fa587ec431e89497cb1e3ca55f283e4e4c5a3f07ca42fffb5",
+      "bytes": 1711,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/mcp-oauth.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "dafa3c50dc6267f55a2e79af40587b1898945b81e3ffd6bc491ced53bf64d272",
+      "bytes": 9945,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/oauth-authorization-router.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "6443c10366468dc6e9fbcddf2525986cf905ef86b793dd762122aa7154ed57f3",
+      "bytes": 50751,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/oauth-clients.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "9ab2e0adcd407168edd73d40ae8cdf2452d059282aa05e51afa17a3845441d4d",
+      "bytes": 7625,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/principal-category.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "63285b6962a85ede5e4165f9ad980988446462c6b568d59677e2bcd1a65a78a3",
+      "bytes": 917,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/session-token.ts",
+      "role": "upstream-stable",
+      "sha256": "233e8cf79fc011a347b2b6c9d18cf068c8730170c05eac9b12e19f7f89b206e7",
+      "bytes": 1230,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/source-rate-limiter.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "4e0c27e3e656a5be9ac672e58b6603201c52b4af2bb2c33f62e688b57e18b54e",
+      "bytes": 2682,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/identity/write-source.ts",
+      "role": "upstream-stable",
+      "sha256": "d519902b810e655063516eebe0f721fb65a362a49ceeb382f3d7805496731616",
+      "bytes": 212,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/nodes/index.ts",
+      "role": "upstream-stable",
+      "sha256": "6c8c04ab9caae1aeae92e99d88df61c746996abe0e46cc48687da43b2feb1bec",
+      "bytes": 361,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/nodes/nodes.errors.ts",
+      "role": "upstream-stable",
+      "sha256": "f9aaf12939ad32804a90043008667b6ff83357379a8a4794d51bcca1a9ea4750",
+      "bytes": 365,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/nodes/nodes.repository.ts",
+      "role": "upstream-stable",
+      "sha256": "38053d421dbe12c5b235ca7d8bfe934decb3645eed4e8249287ec8e4d07c7096",
+      "bytes": 1751,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/nodes/nodes.router.ts",
+      "role": "upstream-stable",
+      "sha256": "21a28a0854aa3b96f918adc52ffc31ed7c051605db4e9ce64ea4101a2327ddad",
+      "bytes": 2914,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/nodes/nodes.service.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "0cd5df71a55a0709b9becca3687795d8f111a383945e8f4c53519313cd2cb6d0",
+      "bytes": 12519,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/nodes/nodes.types.ts",
+      "role": "upstream-stable",
+      "sha256": "4de65137c97dd69b8420fc0975a370e164024b155c538e7adb31e8f6bf5a82ed",
+      "bytes": 1914,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/permissions/index.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "dc6aa8cc28e290a8b5284ed0b54e91aeb8e98edd2f3e65da86f673195d4c3b86",
+      "bytes": 391,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/permissions/permissions.policy.ts",
+      "role": "upstream-stable",
+      "sha256": "670e14d9cab4247725d9690f7a2f1e35d1ac31c0db4cdb30fabb2440b733c213",
+      "bytes": 1100,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/permissions/permissions.repository.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "ad1d82409c8a13b25b92467d2d8bd235626dc9f24e8f27c5a42d2c62bcc22449",
+      "bytes": 3764,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/permissions/permissions.router.ts",
+      "role": "upstream-stable",
+      "sha256": "9b2b0b798520d3e28da25d3035435991058ed3a3280350b21e12ccc65a17c432",
+      "bytes": 3964,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/permissions/permissions.service.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "4e02a616974e4df1c318cbd9b65ed78feda280f94c6bf27527e937b0437fd83f",
+      "bytes": 13383,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/permissions/permissions.types.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "6d233e058ffd3aff0a5851251d9f5d3e316754fd7f608f8e33be16aa8b3ab030",
+      "bytes": 2128,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/resources/resources.types.ts",
+      "role": "upstream-stable",
+      "sha256": "d0573700164939752d96dab1e6bfb61b8a2733c08d12fe3574608706bfd5722f",
+      "bytes": 1996,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/spaces/space-pins.repository.ts",
+      "role": "upstream-stable",
+      "sha256": "ed9a761df5d004f141bb26652e27328de1927a014752ff286c991d4d61670bd7",
+      "bytes": 546,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/spaces/space-slug.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "e302d88f23920e3105927cca4eff833db23cec558e4dfe175b45388e6472d202",
+      "bytes": 1255,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/spaces/spaces.errors.ts",
+      "role": "upstream-stable",
+      "sha256": "cfe61899195e01d5da795719d745e700fa137c3584f51751a5436810455f7cc4",
+      "bytes": 355,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/spaces/spaces.repository.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "8bab28172dbc616ba288e46190a6e827bcf855a2997b3e74005e5a4d90a3b80a",
+      "bytes": 2010,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/spaces/spaces.router.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "62210576a91827de94ab7489b1d8c278d4a1ae68de0b50ee9ac2a72f4a3c8622",
+      "bytes": 4709,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/spaces/spaces.service.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "4aa465baaaee0b3e39093bd705ceb41af4b938333b04d139e8ef7198a8791d5f",
+      "bytes": 12464,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/spaces/spaces.types.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "d90f01bc89c17aaefcc4eefd79b267105c9010da8061ec20cfbbeed532442290",
+      "bytes": 1361,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/trash/trash.errors.ts",
+      "role": "upstream-stable",
+      "sha256": "f16ca7e6ca0d098e5716b1d213f695546b730b0c081a3f20147c40012aebab9d",
+      "bytes": 513,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/trash/trash.repository.ts",
+      "role": "upstream-stable",
+      "sha256": "386dec76932936f330b588a3f357980e1f306e3c06acc0b8afb09a4c877caf20",
+      "bytes": 1866,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/trash/trash.router.ts",
+      "role": "upstream-stable",
+      "sha256": "a061f0503f50b62db71e7074a0ff3dca52816ecce5e3f5d80bb8b440b8deed59",
+      "bytes": 1741,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/trash/trash.service.ts",
+      "role": "upstream-main-forward-port",
+      "sha256": "7e336aacf69672b4a21aab138dfc37b0cb639fcbc839e1e14f5dd9badaa68f71",
+      "bytes": 6655,
+      "presentInStable": true
+    },
+    {
+      "path": "apps/workspace/server/src/modules/trash/trash.types.ts",
+      "role": "upstream-stable",
+      "sha256": "8f71239080c672cd2886b7deee213a7385320fa7614b42b69fcc528c099b291f",
+      "bytes": 2054,
+      "presentInStable": true
+    }
+  ],
+  "generatedFiles": [
+    {
+      "path": "apps/workspace/package.json",
+      "contents": "{\"type\":\"module\"}\n",
+      "purpose": "ESM boundary only; never install the original Workspace dependency graph."
+    }
+  ],
+  "excludedSources": [
+    "apps/workspace/web",
+    "apps/workspace/server/src/integrations/univer",
+    "apps/workspace/server/src/db/postgres",
+    "apps/workspace/server/src/db/sqlite/migrations",
+    "upstream application assembly, environment files, development licenses and user data"
+  ]
+}
+

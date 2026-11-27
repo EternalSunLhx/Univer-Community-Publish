@@ -1,0 +1,29 @@
+services:
+  office-univer:
+    # 【必改】替换为所选 Release 的完整固定标签，例如 workspace-vX.Y.Z-build.N。
+    image: ghcr.io/eternalsunlhx/univer-community:REPLACE_WITH_RELEASE_TAG
+    container_name: office-univer
+    platform: linux/amd64
+    user: "1026:100"
+    restart: always
+    ports:
+      - "18084:18084"
+    environment:
+      NODE_ENV: production
+      POC_HOST: "0.0.0.0"
+      POC_PORT: "18084"
+      POC_DATA_DIR: /data
+      # 【必改】浏览器实际访问的地址，含协议与非标准端口；不要路径或尾部斜杠。
+      # 以下是保留给文档的示例 IP，不是可直接访问的 NAS 地址。
+      POC_PUBLIC_ORIGIN: "http://192.0.2.10:18084"
+      PASSWORD_AUTH_ENABLED: "true"
+      REGISTRATION_ENABLED: "true"
+      OFFICE_SESSION_COOKIE_NAME: office_community_session
+      # 【可选】不用 GitLab 时以下保持空；启用时 issuer、ID、secret 都要填。
+      GITLAB_ISSUER_URL: ""
+      GITLAB_CLIENT_ID: ""
+      GITLAB_CLIENT_SECRET: ""
+      # 留空自动使用 POC_PUBLIC_ORIGIN + /api/auth/gitlab/callback。
+      GITLAB_CALLBACK_URL: ""
+    volumes:
+      - /volume1/docker/univer-community/data:/data

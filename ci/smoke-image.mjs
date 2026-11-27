@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+function docker(args, timeout = 30_000) {
+  try { return execFileSync('docker', args, { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+  catch { throw new Error(`Docker ${args[0]} failed during isolated image smoke verification.`); }
+}
+
+export function mappedPort(value) {
+  const match = /^127\.0\.0\.1:(\d+)$/.exec(value.trim());
+  if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535) throw new Error('Smoke port must be an ephemeral IPv4 loopback binding.');
+  return Number(match[1]);
+}
+
+export async function smokeImage(image, receipt) {
+  if (!/^sha256:[0-9a-f]{64}$/.test(image)) throw new Error('Smoke verification requires an immutable local Docker image ID.');
+  const started = Date.now();
+  const nonce = randomBytes(12).toString('hex');
+  const name = `univer-community-smoke-${nonce}`;
+  const ownershipLabel = 'io.univer-community.smoke-owner';
+  const cookieName = 'office_workspace_session';
+  const origin = 'http://localhost';
+  const checks = [];
+  let container;
+  let interrupted = false;
+  const onSignal = () => { interrupted = true; };
+  process.once('SIGINT', onSignal); process.once('SIGTERM', onSignal);
+  let result;
+  try {
+    container = docker(['run', '--detach', '--name', name, '--label', `${ownershipLabel}=${nonce}`, '--platform', 'linux/amd64', '--user', '1026:100',
+      '--tmpfs', '/data:rw,nosuid,nodev,size=256m,uid=1026,gid=100,mode=0700', '--publish', '127.0.0.1::18084',
+      '--env', 'POC_PUBLIC_ORIGIN=http://localhost', '--env', 'PASSWORD_AUTH_ENABLED=true', '--env', 'REGISTRATION_ENABLED=true',
+      '--env', `OFFICE_SESSION_COOKIE_NAME=${cookieName}`, '--env', 'GITLAB_CLIENT_ID=', '--env', 'GITLAB_CLIENT_SECRET=', image], 60_000);
+    if (!/^[0-9a-f]{64}$/.test(container)) throw new Error('Docker did not identify the newly created smoke container.');
+    const port = mappedPort(docker(['port', container, '18084/tcp']));
+    const base = `http://127.0.0.1:${port}`;
+    const request = async (path, init = {}, cookie) => {
+      if (interrupted) throw new Error('Image smoke verification interrupted.');
+      return fetch(base + path, { ...init, redirect: 'manual', signal: AbortSignal.timeout(5000),
+        headers: { origin, ...(cookie ? { cookie } : {}), ...init.headers } });
+    };
+    const deadline = Date.now() + 90_000;
+    let healthy = false;
+    while (Date.now() < deadline && !interrupted) {
+      try {
+        const response = await request('/poc/health');
+        if (response.ok && (await response.json()).ok === true) { healthy = true; break; }
+      } catch { /* The new process may still be initializing its disposable database. */ }
+      if (docker(['inspect', '--format', '{{.State.Running}}', container]) !== 'true') throw new Error('The image exited before becoming healthy.');
+      await delay(500);
+    }
+    if (!healthy) throw new Error('The isolated image did not become healthy within 90 seconds.');
+    checks.push('health');
+    const runtime = JSON.parse(docker(['exec', container, 'node', '-e', 'console.log(JSON.stringify({uid:process.getuid(),gid:process.getgid(),arch:process.arch,platform:process.platform}))']));
+    assert.deepEqual(runtime, { uid: 1026, gid: 100, arch: 'x64', platform: 'linux' }, 'Image must run as Synology UID1026:GID100 on linux/amd64.');
+    checks.push('runtime-user-and-platform');
+
+    const page = await request('/');
+    assert.equal(page.status, 200, 'The production entry page must be served.');
+    const html = await page.text();
+    assert.match(page.headers.get('content-type') ?? '', /text\/html/i);
+    const scriptPaths = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)].map(match => match[1]);
+    assert.ok(scriptPaths.length > 0 && scriptPaths.length <= 20, 'Production HTML must reference its JavaScript assets.');
+    for (const path of scriptPaths) {
+      const url = new URL(path, base);
+      assert.equal(url.origin, base, 'JavaScript assets must be served by the tested image.');
+      assert.ok(url.pathname.startsWith('/assets/') && url.pathname.endsWith('.js'), 'Unexpected production JavaScript asset path.');
+      const response = await request(url.pathname + url.search);
+      assert.equal(response.status, 200, 'A production JavaScript asset was not served.');
+      assert.match(response.headers.get('content-type') ?? '', /(?:java|ecma)script/i);
+      assert.ok((await response.arrayBuffer()).byteLength > 0, 'Production JavaScript must not be empty.');
+    }
+    checks.push('production-html-and-javascript');
+
+    const username = `smoke-${randomBytes(8).toString('hex')}`;
+    const password = `Smoke-${randomBytes(24).toString('base64url')}!`;
+    const registration = await request('/api/auth/password/register', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username, password, displayName: 'Image smoke test' }) });
+    assert.equal(registration.status, 201, 'Public password registration failed.');
+    const sessionHeader = registration.headers.getSetCookie().find(value => value.startsWith(`${cookieName}=`));
+    assert.ok(sessionHeader && /HttpOnly/i.test(sessionHeader) && /SameSite=Lax/i.test(sessionHeader), 'Registration must issue a protected session cookie.');
+    const cookie = sessionHeader.split(';')[0];
+    assert.equal((await registration.json()).authenticated, true, 'Registration did not create an authenticated account.');
+    const session = await request('/api/session', {}, cookie);
+    assert.equal(session.status, 200);
+    assert.equal((await session.json()).authenticated, true);
+    checks.push('password-registration-and-session');
+    const spacesResponse = await request('/api/spaces', {}, cookie);
+    assert.equal(spacesResponse.status, 200);
+    const space = (await spacesResponse.json()).spaces.find(value => value.type === 'personal' && value.canCreate);
+    assert.ok(space, 'A new account must receive a writable personal space.');
+    const creation = await request('/api/documents', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ spaceId: space.id, parentId: null, name: 'Disposable image smoke sheet' }) }, cookie);
+    assert.equal(creation.status, 201, 'Creating a sheet through the public API failed.');
+    const document = await creation.json();
+    assert.match(document.id ?? '', /^[0-9a-f-]{36}$/i, 'Created document identity is invalid.');
+    const bootstrap = await request(`/poc/api/documents/${document.id}`, {}, cookie);
+    assert.equal(bootstrap.status, 200);
+    assert.equal((await bootstrap.json()).id, document.id);
+    checks.push('personal-space-and-sheet-creation');
+    const exported = await request(`/poc/api/documents/${document.id}/export`, {}, cookie);
+    assert.equal(exported.status, 200, 'Public XLSX export failed.');
+    assert.match(exported.headers.get('content-type') ?? '', /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/i);
+    const bytes = new Uint8Array(await exported.arrayBuffer());
+    assert.ok(bytes.length > 100 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4, 'Export must contain an XLSX ZIP archive.');
+    checks.push('xlsx-export');
+    if (interrupted) throw new Error('Image smoke verification interrupted.');
+    result = { status: 'PASS', image_id: image, platform: 'linux/amd64', user: '1026:100', persistentMounts: 0,
+      checks, completed_at: new Date().toISOString(), elapsed_ms: Date.now() - started };
+  } finally {
+    process.removeListener('SIGINT', onSignal); process.removeListener('SIGTERM', onSignal);
+    // A Docker run failure can occur after creation but before it returns the ID.
+    // The exact generated name and ownership label also cover that cleanup path.
+    if (!container || !/^[0-9a-f]{64}$/.test(container)) {
+      try {
+        const candidate = JSON.parse(execFileSync('docker', ['inspect', name], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] }))[0];
+        if (candidate.Config?.Labels?.[ownershipLabel] === nonce) container = candidate.Id;
+      } catch { /* No container was created under this unique name. */ }
+    }
+    if (container && /^[0-9a-f]{64}$/.test(container)) docker(['rm', '--force', container]);
+  }
+  await writeFile(receipt, JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
+  return result;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    if (process.argv.length !== 4) throw new Error('usage: node ci/smoke-image.mjs IMAGE_ID RECEIPT');
+    const result = await smokeImage(process.argv[2], resolve(process.argv[3]));
+    console.log(`Isolated image smoke PASS: ${result.checks.length} checks; disposable container removed.`);
+  } catch (error) { console.error(`Image smoke failed: ${error.message}`); process.exitCode = 1; }
+}

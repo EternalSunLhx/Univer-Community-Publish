@@ -1,0 +1,251 @@
+"""Publish the exact tested Docker archive and a component-by-component receipt."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from urllib.parse import urlencode
+
+try:
+    from .release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
+                                components_fingerprint, components_snapshot, load_config, parse_receipt,
+                                require_json, validate_components, validate_receipt)
+except ImportError:
+    from release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
+                                components_fingerprint, components_snapshot, load_config, parse_receipt,
+                                require_json, validate_components, validate_receipt)
+
+PENDING_PREFIX = '<!-- univer-community-pending:'
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def run(*args, input=None):
+    result = subprocess.run(args, input=input, text=True, capture_output=True)
+    if result.returncode:
+        raise RuntimeError('Publication command failed: ' + args[0] + ' ' + args[1])
+    return result.stdout.strip()
+
+
+def verify_sources(api, components):
+    for value in components.values():
+        expected = value['identity']
+        release = require_json(api, '/repos/' + expected['repository'] + '/releases/' + str(expected['release_id']))
+        if _release_snapshot(api, expected['repository'], release) != expected:
+            raise ValueError('An official release changed after verification: ' + expected['repository'])
+
+
+def verify_result(repo, directory, result):
+    config = load_config(repo)
+    validate_components(result['components'], config)
+    if (result['fingerprint'] != components_fingerprint(result['components'])
+            or result['upstream'] != result['components']['workspace']['identity']
+            or result['repository'] != config['repository'] or result['image'] != config['image']
+            or result['platform'] != 'linux/amd64'
+            or result['maintenance_sha'] != run('git', '-C', str(repo), 'rev-parse', 'HEAD')
+            or result['release_tag'] != 'workspace-' + result['upstream']['tag'] + '-build.' + str(result['run_number'])
+            or result['image_tag'] != result['release_tag']):
+        raise ValueError('Build result differs from the checked-out publication identity')
+    for key, environment in [('run_id', 'GITHUB_RUN_ID'), ('run_number', 'GITHUB_RUN_NUMBER')]:
+        if type(result.get(key)) is not int or result[key] < 1 or (os.environ.get(environment) and str(result[key]) != os.environ[environment]):
+            raise ValueError('Build result belongs to another workflow run')
+    for key, local in [('patch_sha256', 'patches/workspace-community.patch'),
+                       ('product_manifest_sha256', 'ci/product-files.json')]:
+        if result[key] != sha256(repo / local):
+            raise ValueError('Maintenance inputs differ from the tested build')
+    archive = directory / result['archive_filename']
+    if (archive.parent.resolve() != directory.resolve() or not archive.name.endswith('-linux-amd64.tar')
+            or sha256(archive) != result['archive_sha256']
+            or sha256(directory / 'pnpm-lock.yaml') != result['lockfile_sha256']
+            or not re.fullmatch(r'sha256:[a-f0-9]{64}', result['image_id'])):
+        raise ValueError('Verified archive or lockfile checksum differs')
+    verification = json.loads((directory / 'verification.json').read_text())
+    smoke = json.loads((directory / 'smoke-image.json').read_text())
+    gates = ['typecheck', 'tests', 'production_build', 'production_dependencies', 'image_smoke']
+    if (verification.get('status') != 'PASS' or any(verification.get(key) != 'PASS' for key in gates)
+            or verification.get('image_id') != result['image_id'] or smoke.get('status') != 'PASS'
+            or smoke.get('image_id') != result['image_id'] or smoke.get('platform') != 'linux/amd64'
+            or smoke.get('user') != '1026:100' or smoke.get('persistentMounts') != 0):
+        raise ValueError('Full build and runtime checks must pass before publication')
+    return archive
+
+
+def previous_receipt(api, repository, exclude):
+    for page in range(1, 6):
+        status, releases = api.request('GET', f'/repos/{repository}/releases?per_page=100&page={page}')
+        if status != 200 or not isinstance(releases, list) or len(releases) > 100:
+            raise RuntimeError('Could not read previous publication history')
+        for release in releases:
+            if release.get('draft') is False and release.get('tag_name') != exclude:
+                receipt = parse_receipt(release.get('body'))
+                if receipt:
+                    return receipt
+        if len(releases) < 100:
+            return None
+    raise ValueError('Publication history exceeded the bounded changelog window')
+
+
+def release_notes(result, previous, config):
+    lines = ['基于官方稳定版的社区适配构建，目标平台：**Synology Linux/amd64**。', '',
+             '### 本次上游更新', '', '| 组件 | 上一版 → 本次 | 官方更新 |', '| --- | --- | --- |']
+    changed = 0
+    for spec in config['components']:
+        key = spec['id']; current = result['components'][key]
+        old = previous['components'].get(key) if previous else None
+        if old and old['identity'] == current['identity']:
+            continue
+        changed += 1
+        before = old['identity']['tag'] if old else '首次打包'
+        identity = current['identity']
+        summary = current['summary'].replace('|', '/').replace('\n', ' ').replace('<!--', '')
+        link = '[发布说明](' + identity['html_url'] + ')'
+        if old and old['identity']['repository'] == identity['repository']:
+            link += ' · [全部差异](https://github.com/' + identity['repository'] + '/compare/' + old['identity']['tag'] + '...' + identity['tag'] + ')'
+        lines.append('| ' + spec.get('name', key) + ' | ' + before + ' → ' + identity['tag'] + ' | ' + summary + ' ' + link + ' |')
+    if not changed:
+        lines.append('| 维护重打包 | 上游版本不变 | 维护代码或构建流程更新，见本次维护提交。 |')
+    lines += ['', '### 社区适配与验证', '',
+              '- 开源编辑器、Yjs 协同、ExcelJS/XLSX 转换、单元格图片及 GitLab 登录；Workspace 账号、空间和权限服务。',
+              '- 兼容补丁包含选定服务代码的前移植与 SQLite schema V37；不加载商业 SDK。后续官方版本需补丁、类型检查、测试、构建和容器实测全部通过。',
+              '- 本次通过：类型检查、应用测试、生产构建、依赖边界审计，以及真实容器的健康检查、注册登录、文档创建和 XLSX 导出。',
+              '- 维护提交：[' + result['maintenance_sha'][:12] + '](https://github.com/' + config['repository'] + '/commit/' + result['maintenance_sha'] + ')；详细来源、精确依赖、验证日志和校验值随附件提供。', '',
+              '### 部署', '',
+              '`docker load -i ' + result['archive_filename'] + '`，然后按附件 `compose.yaml` 填写访问地址和 GitLab 应用信息。',
+              '镜像：`' + result['image'] + ':' + result['image_tag'] + '`',
+              '镜像摘要：`' + result['image_digest'] + '`；离线包 SHA256：`' + result['archive_sha256'] + '`。', '',
+              RECEIPT_PREFIX + json.dumps(result, separators=(',', ':'), ensure_ascii=True) + ' -->']
+    return '\n'.join(lines) + '\n'
+
+
+def upload_asset(api, repository, release_id, path):
+    status, existing = api.request('GET', f'/repos/{repository}/releases/{release_id}/assets?per_page=100')
+    if status != 200 or not isinstance(existing, list):
+        raise RuntimeError('Could not inspect draft release assets')
+    expected = 'sha256:' + sha256(path)
+    for item in existing:
+        if item.get('name') == path.name:
+            if item.get('size') != path.stat().st_size or item.get('digest') != expected:
+                raise ValueError('A draft asset with different bytes already exists: ' + path.name)
+            return
+    connection = http.client.HTTPSConnection('uploads.github.com', timeout=180)
+    url = f'/repos/{repository}/releases/{release_id}/assets?' + urlencode({'name': path.name})
+    try:
+        connection.putrequest('POST', url)
+        connection.putheader('Authorization', 'Bearer ' + api.token)
+        connection.putheader('Accept', 'application/vnd.github+json')
+        connection.putheader('X-GitHub-Api-Version', '2022-11-28')
+        connection.putheader('User-Agent', 'Univer-Community-Publish')
+        connection.putheader('Content-Type', 'application/octet-stream')
+        connection.putheader('Content-Length', str(path.stat().st_size))
+        connection.endheaders()
+        with path.open('rb') as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                connection.send(block)
+        response = connection.getresponse()
+        raw = response.read(1024 * 1024)
+        if response.status != 201:
+            raise RuntimeError('Release asset upload failed (HTTP ' + str(response.status) + ')')
+        value = json.loads(raw)
+        if value.get('name') != path.name or value.get('size') != path.stat().st_size or value.get('digest') != expected:
+            raise ValueError('GitHub did not confirm the uploaded asset checksum')
+    finally:
+        connection.close()
+
+
+def publish(repo, directory, api):
+    config = load_config(repo)
+    result = json.loads((directory / 'build-result.json').read_text(encoding='utf-8'))
+    archive = verify_result(repo, directory, result)
+    verify_sources(api, result['components'])
+    target = config['repository']; tag = result['release_tag']
+    seal = {'archive_sha256': result['archive_sha256'], 'maintenance_sha': result['maintenance_sha'],
+            'fingerprint': result['fingerprint'], 'image_id': result['image_id'], 'run_id': result['run_id']}
+    pending = PENDING_PREFIX + json.dumps(seal, sort_keys=True, separators=(',', ':')) + ' -->'
+    status, existing = api.request('GET', f'/repos/{target}/releases/tags/{tag}')
+    if status == 200:
+        complete = parse_receipt(existing.get('body'))
+        if complete:
+            if (complete['archive_sha256'] != result['archive_sha256'] or complete['maintenance_sha'] != result['maintenance_sha']
+                    or complete['fingerprint'] != result['fingerprint']):
+                raise ValueError('This immutable release already contains another build')
+            print('Already published: ' + existing['html_url']); return
+        if existing.get('draft') is not True:
+            raise ValueError('An unverified public release already uses this tag')
+        if existing.get('body') != pending:
+            raise ValueError('An existing draft reserves this tag for different verified bytes')
+    elif status != 404:
+        raise RuntimeError('Could not inspect the publication tag')
+    ref_status, reference = api.request('GET', f'/repos/{target}/git/ref/tags/{tag}')
+    if ref_status == 200:
+        if reference.get('object', {}).get('sha') != result['maintenance_sha'] or reference['object'].get('type') != 'commit':
+            raise ValueError('Publication tag points at another source')
+    elif ref_status != 404:
+        raise RuntimeError('Could not inspect immutable publication ref')
+    # Reserve the unique build identity before the first registry mutation. A
+    # rerun may resume these bytes, but may never replace them with another image.
+    if status == 404:
+        code, existing = api.request('POST', f'/repos/{target}/releases', {'tag_name': tag,
+            'target_commitish': checked_sha(result['maintenance_sha']), 'name': tag, 'draft': True,
+            'prerelease': False, 'body': pending})
+        if code != 201 or not isinstance(existing, dict):
+            raise RuntimeError('Could not reserve the draft publication (HTTP ' + str(code) + ')')
+    run('docker', 'load', '-i', str(archive))
+    image = result['image'] + ':' + result['image_tag']
+    info = json.loads(run('docker', 'image', 'inspect', image))[0]
+    if info['Id'] != result['image_id'] or info['Architecture'] != 'amd64' or info['Os'] != 'linux':
+        raise ValueError('Loaded image differs from the tested image identity/platform')
+    run('docker', 'login', 'ghcr.io', '-u', target.split('/')[0], '--password-stdin', input=api.token)
+    run('docker', 'push', image)
+    info = json.loads(run('docker', 'image', 'inspect', image))[0]
+    digests = [item.split('@', 1)[1] for item in info.get('RepoDigests', []) if item.startswith(result['image'] + '@')]
+    if len(digests) != 1 or not re.fullmatch(r'sha256:[a-f0-9]{64}', digests[0]):
+        raise ValueError('Registry did not return one exact image digest')
+    result.update(status='complete', image_digest=digests[0])
+    validate_receipt(result)
+    notes = release_notes(result, previous_receipt(api, target, tag), config)
+    (directory / 'release-manifest.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    (directory / 'release-notes.md').write_text(notes, encoding='utf-8')
+    compose = (repo / 'deploy/compose.yaml').read_text(encoding='utf-8').replace('REPLACE_WITH_RELEASE_TAG', result['image_tag'])
+    (directory / 'compose.yaml').write_text(compose, encoding='utf-8')
+    assets = [file for file in sorted(directory.iterdir()) if file.is_file() and file.suffix in ('.tar', '.json', '.yaml', '.log', '.md', '.txt') and file.name != 'SHA256SUMS']
+    checksums = directory / 'SHA256SUMS'
+    checksums.write_text(''.join(sha256(path) + '  ' + path.name + '\n' for path in assets), encoding='utf-8')
+    assets.append(checksums)
+    release_id = existing['id']
+    for path in assets:
+        upload_asset(api, target, release_id, path)
+    latest = components_fingerprint(components_snapshot(api, config)) == result['fingerprint']
+    code, release = api.request('PATCH', f'/repos/{target}/releases/{release_id}',
+        {'draft': False, 'prerelease': False, 'body': notes, 'make_latest': 'true' if latest else 'false'})
+    if code != 200 or release.get('draft') is not False:
+        raise RuntimeError('Could not complete the verified publication')
+    print('Published: ' + release['html_url'])
+    if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(summary, 'a', encoding='utf-8') as stream:
+            stream.write(notes.split(RECEIPT_PREFIX)[0] + '\n' + release['html_url'] + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo', type=Path, default=Path.cwd())
+    parser.add_argument('--directory', type=Path, required=True)
+    args = parser.parse_args()
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REPOSITORY') != load_config(args.repo)['repository']
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main' or not os.environ.get('GH_TOKEN')):
+        parser.error('Publication is allowed only from the configured main workflow with its job token')
+    publish(args.repo.resolve(), args.directory.resolve(), Api())
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,294 @@
+"""Small shared GitHub metadata and immutable source/publication contracts."""
+from __future__ import annotations
+
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import urllib.error
+import urllib.request
+
+UPSTREAM = 'dream-num/univer-workspace'
+WORKFLOW = 'synology-release.yml'
+TAG = re.compile(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)')
+SHA = re.compile(r'[0-9a-f]{40}')
+SHA256 = re.compile(r'[0-9a-f]{64}')
+REPOSITORY = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
+SNAPSHOT_FIELDS = frozenset(('repository', 'release_id', 'tag', 'tag_object', 'commit', 'tree', 'published_at', 'html_url'))
+RECEIPT_PREFIX = '<!-- univer-community-release:'
+VERSION = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
+
+
+def checked_sha(value):
+    if not isinstance(value, str) or not SHA.fullmatch(value):
+        raise ValueError('Expected a complete immutable Git SHA')
+    return value
+
+
+def positive(value):
+    if type(value) is not int or value <= 0:
+        raise ValueError('Expected a positive integer identity')
+    return value
+
+
+def checked_tag(value):
+    if not isinstance(value, str) or not TAG.fullmatch(value):
+        raise ValueError('Expected an explicit stable vMAJOR.MINOR.PATCH tag')
+    return value
+
+
+def timestamp(value):
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z', value):
+        raise ValueError('Expected a complete UTC timestamp')
+    return datetime.fromisoformat(value[:-1] + '+00:00')
+
+
+def load_config(repo):
+    config = json.loads((Path(repo) / 'release-config.json').read_text(encoding='utf-8'))
+    if (not isinstance(config, dict) or type(config.get('schema_version')) is not int
+            or config['schema_version'] != 1 or not isinstance(config.get('repository'), str)
+            or not REPOSITORY.fullmatch(config['repository']) or config.get('upstream') != UPSTREAM
+            or config.get('workflow') != WORKFLOW):
+        raise ValueError('Unsupported release configuration')
+    component_specs(config)
+    return config
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class Api:
+    """Only api.github.com repository endpoints; tokens never enter diagnostics."""
+    def __init__(self, token=None):
+        self.token = token if token is not None else os.environ.get('GH_TOKEN', '')
+        self.opener = urllib.request.build_opener(NoRedirect())
+
+    def request(self, method, path, data=None):
+        if (method not in ('GET', 'POST', 'PATCH') or not isinstance(path, str)
+                or not re.fullmatch(r'/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_./?=&%+-]+', path)
+                or any(part in ('.', '..') for part in path.split('?')[0].split('/'))
+                or (method == 'GET' and data is not None)
+                or (method != 'GET' and not isinstance(data, dict))):
+            raise ValueError('Unsupported GitHub API request')
+        headers = {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+                   'User-Agent': 'Univer-Community-Publish'}
+        if self.token:
+            headers['Authorization'] = 'Bearer ' + self.token
+        payload = None if data is None else json.dumps(data).encode('utf-8')
+        request = urllib.request.Request('https://api.github.com' + path, data=payload, headers=headers, method=method)
+        try:
+            with self.opener.open(request, timeout=30) as response:
+                raw = response.read(4 * 1024 * 1024 + 1)
+                if len(raw) > 4 * 1024 * 1024:
+                    raise ValueError('GitHub metadata exceeded the response size limit')
+                try:
+                    return response.status, json.loads(raw) if raw else None
+                except (UnicodeError, ValueError):
+                    raise ValueError('GitHub metadata response was not valid JSON') from None
+        except urllib.error.HTTPError as error:
+            # In particular, do not follow or print redirect Locations or error bodies.
+            return error.code, None
+        except (urllib.error.URLError, TimeoutError):
+            raise RuntimeError('GitHub metadata request could not complete') from None
+
+
+def require_json(api, path):
+    status, value = api.request('GET', path)
+    if status != 200 or not isinstance(value, dict):
+        raise RuntimeError('GitHub metadata request failed (HTTP ' + str(status) + ')')
+    return value
+
+
+def validate_component_identity(record, spec=None):
+    if (not isinstance(record, dict) or set(record) != SNAPSHOT_FIELDS
+            or not isinstance(record.get('repository'), str) or not REPOSITORY.fullmatch(record['repository'])
+            or not isinstance(record.get('tag'), str) or not re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+', record['tag'])):
+        raise ValueError('Incomplete official source identity')
+    if spec is not None and (record['repository'] != spec['repository'] or not re.fullmatch(spec['tag_pattern'], record['tag'])):
+        raise ValueError('Component release differs from its configured repository/tag pattern')
+    positive(record['release_id'])
+    for field in ('tag_object', 'commit', 'tree'):
+        checked_sha(record[field])
+    timestamp(record['published_at'])
+    if record['html_url'] != 'https://github.com/' + record['repository'] + '/releases/tag/' + record['tag']:
+        raise ValueError('Official release URL differs from its source identity')
+    return dict(record)
+
+
+def validate_snapshot(record):
+    value = validate_component_identity(record)
+    if value['repository'] != UPSTREAM:
+        raise ValueError('Workspace source must use its configured official repository')
+    checked_tag(value['tag'])
+    return value
+
+
+def _release_snapshot(api, repository, release):
+    actual = release.get('tag_name')
+    if (not isinstance(actual, str) or not re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+', actual)
+            or release.get('draft') is not False or release.get('prerelease') is not False):
+        raise ValueError('Only a published official stable release may be selected')
+    prefix = '/repos/' + repository + '/'
+    reference = require_json(api, prefix + 'git/ref/tags/' + actual)
+    if reference.get('ref') != 'refs/tags/' + actual or not isinstance(reference.get('object'), dict):
+        raise ValueError('Official tag lookup returned a different ref')
+    obj = reference['object']; original = checked_sha(obj.get('sha')); seen = set()
+    while obj.get('type') == 'tag':
+        identity = checked_sha(obj.get('sha'))
+        if identity in seen or len(seen) >= 8:
+            raise ValueError('Official annotated tag chain is cyclic or too deep')
+        seen.add(identity)
+        annotation = require_json(api, prefix + 'git/tags/' + identity)
+        if annotation.get('sha') != identity or not isinstance(annotation.get('object'), dict):
+            raise ValueError('Official annotated tag object differs')
+        obj = annotation['object']
+    if obj.get('type') != 'commit':
+        raise ValueError('Official release tag must resolve to a commit')
+    commit = checked_sha(obj.get('sha'))
+    value = require_json(api, prefix + 'git/commits/' + commit)
+    if value.get('sha') != commit or not isinstance(value.get('tree'), dict):
+        raise ValueError('Official commit lookup returned a different identity')
+    return validate_component_identity({'repository': repository, 'release_id': release.get('id'), 'tag': actual,
+        'tag_object': original, 'commit': commit, 'tree': value['tree'].get('sha'),
+        'published_at': release.get('published_at'), 'html_url': release.get('html_url')})
+
+
+def stable_snapshot(api, tag=None):
+    suffix = 'latest' if tag is None else 'tags/' + checked_tag(tag)
+    release = require_json(api, '/repos/' + UPSTREAM + '/releases/' + suffix)
+    if tag is not None and release.get('tag_name') != tag:
+        raise ValueError('Explicit workspace release lookup returned another tag')
+    return validate_snapshot(_release_snapshot(api, UPSTREAM, release))
+
+
+def component_specs(config):
+    specs = config.get('components')
+    if not isinstance(specs, list) or not 1 <= len(specs) <= 32:
+        raise ValueError('An explicit bounded production component registry is required')
+    result = {}
+    for spec in specs:
+        if (not isinstance(spec, dict) or not isinstance(spec.get('id'), str)
+                or not re.fullmatch(r'[a-z][a-z0-9-]*', spec['id']) or spec['id'] in result
+                or not isinstance(spec.get('repository'), str) or not REPOSITORY.fullmatch(spec['repository'])
+                or not isinstance(spec.get('tag_pattern'), str) or len(spec['tag_pattern']) > 256):
+            raise ValueError('Invalid or duplicate production component specification')
+        pattern = re.compile(spec['tag_pattern'])
+        if pattern.groups != 1:
+            raise ValueError('Component tag pattern must capture exactly one stable version')
+        result[spec['id']] = spec
+    if result.get('workspace', {}).get('repository') != UPSTREAM:
+        raise ValueError('The component registry must include the official Workspace')
+    return result
+
+
+def _release_summary(body, fallback):
+    text = body if isinstance(body, str) else fallback
+    text = re.sub(r'```.*?```', ' ', text, flags=re.S)
+    text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
+    text = re.sub(r'<!--.*?-->', ' ', text, flags=re.S)
+    text = re.sub(r'[#>*_`]', ' ', text)
+    return ' '.join(text.split()[:24]) or fallback
+
+
+def component_snapshot(api, spec):
+    candidates = []
+    for page in range(1, 4):
+        status, releases = api.request('GET', f'/repos/{spec["repository"]}/releases?per_page=100&page={page}')
+        if status != 200 or not isinstance(releases, list) or len(releases) > 100:
+            raise RuntimeError('Could not inspect official component stable releases')
+        for release in releases:
+            if not isinstance(release, dict):
+                raise ValueError('Invalid official component release listing')
+            tag = release.get('tag_name')
+            match = re.fullmatch(spec['tag_pattern'], tag) if isinstance(tag, str) else None
+            if release.get('draft') is False and release.get('prerelease') is False and match and VERSION.fullmatch(match.group(1)):
+                version = match.group(1)
+                candidates.append((tuple(map(int, version.split('.'))), version, release))
+        if len(releases) < 100:
+            break
+    if not candidates:
+        raise ValueError('No matching official stable release for component ' + spec['id'])
+    highest = max(item[0] for item in candidates)
+    selected = [item for item in candidates if item[0] == highest]
+    if len(selected) != 1:
+        raise ValueError('Ambiguous highest stable component release')
+    _, version, release = selected[0]
+    identity = _release_snapshot(api, spec['repository'], release)
+    validate_component_identity(identity, spec)
+    return {'identity': identity, 'version': version,
+            'summary': _release_summary(release.get('body'), spec['id'] + ' ' + version)}
+
+
+def validate_components(components, config=None):
+    if not isinstance(components, dict) or not 1 <= len(components) <= 32 or 'workspace' not in components:
+        raise ValueError('Incomplete component snapshot matrix')
+    specs = component_specs(config) if config is not None else None
+    if specs is not None and set(components) != set(specs):
+        raise ValueError('Component snapshot matrix differs from the configured registry')
+    for key, value in components.items():
+        if (not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9-]*', key) or not isinstance(value, dict)
+                or set(value) != {'identity', 'version', 'summary'} or not isinstance(value.get('version'), str)
+                or not VERSION.fullmatch(value['version']) or not isinstance(value.get('summary'), str)
+                or len(value['summary'].split()) > 24):
+            raise ValueError('Invalid component snapshot')
+        identity = validate_component_identity(value['identity'], specs[key] if specs is not None else None)
+        match = re.fullmatch(specs[key]['tag_pattern'], identity['tag']) if specs is not None else re.fullmatch(r'v?(.+)', identity['tag'])
+        if not match or match.group(1) != value['version']:
+            raise ValueError('Component version differs from its immutable release tag')
+    validate_snapshot(components['workspace']['identity'])
+    return components
+
+
+def components_snapshot(api, config):
+    result = {key: component_snapshot(api, spec) for key, spec in component_specs(config).items()}
+    return validate_components(result, config)
+
+
+def components_fingerprint(components):
+    validate_components(components)
+    identities = {key: {'identity': value['identity'], 'version': value['version']} for key, value in components.items()}
+    raw = json.dumps(identities, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()
+
+
+def validate_receipt(record):
+    if (not isinstance(record, dict) or type(record.get('schema_version')) is not int
+            or record['schema_version'] != 1 or record.get('status') != 'complete'):
+        raise ValueError('Unsupported complete publication receipt')
+    validate_snapshot(record.get('upstream')); checked_sha(record.get('maintenance_sha'))
+    validate_components(record.get('components'))
+    if (record['components']['workspace']['identity'] != record['upstream']
+            or record.get('fingerprint') != components_fingerprint(record['components'])):
+        raise ValueError('Publication receipt differs from its component identities/fingerprint')
+    positive(record.get('run_id')); positive(record.get('run_number'))
+    if (not isinstance(record.get('image_digest'), str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', record['image_digest'])
+            or not isinstance(record.get('archive_sha256'), str) or not SHA256.fullmatch(record['archive_sha256'])):
+        raise ValueError('Publication receipt lacks exact image/archive hashes')
+    return record
+
+
+def parse_receipt(body):
+    if body is None:
+        return None
+    if not isinstance(body, str):
+        raise ValueError('Invalid release notes')
+    if RECEIPT_PREFIX not in body:
+        return None
+    if body.count(RECEIPT_PREFIX) != 1:
+        raise ValueError('Ambiguous publication receipt')
+    tail = body.split(RECEIPT_PREFIX, 1)[1]
+    if '-->' not in tail:
+        raise ValueError('Incomplete publication receipt marker')
+    try:
+        record = json.loads(tail.split('-->', 1)[0])
+    except (ValueError, UnicodeError):
+        raise ValueError('Malformed publication receipt') from None
+    return validate_receipt(record)
+
+
+def publication_tag(upstream, run_number):
+    return 'workspace-' + checked_tag(upstream['tag']) + '-build.' + str(positive(run_number))

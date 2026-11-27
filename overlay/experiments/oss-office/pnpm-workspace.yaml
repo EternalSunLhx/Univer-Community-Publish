@@ -1,0 +1,11 @@
+packages:
+  - .
+allowBuilds:
+  esbuild: true
+  protobufjs: true
+minimumReleaseAge: 1440
+# ExcelJS 4.4.0 otherwise pulls buffers@0.1.1 without a license declaration.
+# Use the public MIT ZIP reader; remove when ExcelJS updates its dependency.
+# The prototype exercises document-mode XLSX load/write, not streaming APIs.
+overrides:
+  "exceljs@4.4.0>unzipper": "0.12.5"

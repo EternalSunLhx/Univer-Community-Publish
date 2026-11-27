@@ -1,0 +1,13 @@
+_work/
+artifacts/
+node_modules/
+__pycache__/
+*.pyc
+*.tar
+*.tar.gz
+*.zip
+.env
+.data/
+dist/
+.verification/
+*.tsbuildinfo

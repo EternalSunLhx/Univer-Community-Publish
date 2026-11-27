@@ -1,0 +1,83 @@
+name: Build and publish Synology community image
+run-name: Workspace ${{ inputs.official_tag }} build ${{ github.run_number }} components ${{ inputs.expected_fingerprint || 'manual' }}
+on:
+  workflow_dispatch:
+    inputs:
+      official_tag:
+        description: 'Official Workspace stable release tag, for example v0.7.1'
+        required: true
+        type: string
+      expected_commit:
+        description: 'Watcher: exact official Workspace commit (optional for a manual build)'
+        required: false
+        type: string
+      expected_fingerprint:
+        description: 'Watcher: complete component matrix fingerprint (optional for a manual build)'
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'EternalSunLhx/Univer-Community-Publish' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      COMMUNITY_SOURCE: ${{ runner.temp }}/univer-community-source-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check publication contracts
+        run: python3 -B -m unittest discover -s ci/tests -v
+      - name: Pin all official stable component identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OFFICIAL_TAG: ${{ inputs.official_tag }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          EXPECTED_FINGERPRINT: ${{ inputs.expected_fingerprint }}
+        run: >-
+          python3 -B ci/prepare.py plan --output _work/plan.json
+          --official-tag "$OFFICIAL_TAG" --expected-commit "$EXPECTED_COMMIT"
+          --expected-fingerprint "$EXPECTED_FINGERPRINT"
+      - name: Install the selected official Node and pinned pnpm
+        run: bash ci/setup-node.sh _work/plan.json
+      - name: Fetch exact official source and apply community overlay
+        run: python3 -B ci/prepare.py materialize --plan _work/plan.json --output "$COMMUNITY_SOURCE"
+      - name: Build, test, audit and smoke the actual container
+        run: bash ci/build-image.sh "$COMMUNITY_SOURCE" "$COMMUNITY_SOURCE/source-provenance.json" _work/artifacts
+      - name: Retain verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: synology-tested-${{ github.run_id }}
+          path: |
+            _work/artifacts/*
+            !_work/artifacts/bundle/**
+          compression-level: 0
+          if-no-files-found: warn
+          retention-days: 7
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: synology-community-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: synology-tested-${{ github.run_id }}
+          path: _work/artifacts
+      - name: Publish the same verified image and offline archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ci/publish.py --repo . --directory _work/artifacts

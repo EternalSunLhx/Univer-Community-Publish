@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ci import publish
+from ci import release_common as common
+
+
+ROOT = Path(__file__).resolve().parents[2]
+MAINTENANCE = 'a' * 40
+IMAGE_ID = 'sha256:' + 'b' * 64
+IMAGE_DIGEST = 'sha256:' + 'c' * 64
+GATES = ('typecheck', 'tests', 'production_build', 'production_dependencies', 'image_smoke')
+SMOKE_CHECKS = ['health', 'runtime-user-and-platform', 'production-html-and-javascript',
+                'password-registration-and-session', 'personal-space-and-sheet-creation', 'xlsx-export']
+
+
+class NoWritesApi:
+    def __init__(self):
+        self.calls = []
+
+    def request(self, method, path, data=None):
+        self.calls.append((method, path, data))
+        raise AssertionError('Invalid metadata must be rejected before any publication API request')
+
+
+class PublishTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / 'maintenance'
+        self.directory = self.root / 'artifacts'
+        self.repo.mkdir(); self.directory.mkdir()
+        self.config = common.load_config(ROOT)
+        self.write(self.repo / 'release-config.json', self.config)
+        (self.repo / 'patches').mkdir(); (self.repo / 'ci').mkdir()
+        (self.repo / 'patches/workspace-community.patch').write_text('fixture patch\n', encoding='utf-8')
+        self.write(self.repo / 'ci/product-files.json', {'formatVersion': 1, 'productFiles': []})
+        self.components = {}
+        for number, spec in enumerate(self.config['components'], start=1):
+            version = {'workspace': '0.7.1', 'univer': '1.6.2', 'node': '24.22.3'}.get(spec['id'], '1.2.3')
+            tag = 'v' + version
+            self.components[spec['id']] = {'identity': {
+                'repository': spec['repository'], 'release_id': number, 'tag': tag,
+                'tag_object': f'{number:040x}', 'commit': f'{number + 100:040x}', 'tree': f'{number + 200:040x}',
+                'published_at': '2026-11-20T10:00:00Z',
+                'html_url': f'https://github.com/{spec["repository"]}/releases/tag/{tag}'},
+                'version': version, 'summary': spec['id'] + ' release fixes'}
+        upstream = self.components['workspace']['identity']
+        tag = common.publication_tag(upstream, 5)
+        archive = self.directory / f'univer-community-{tag}-linux-amd64.tar'
+        archive.write_bytes(b'fixture verified archive\n' * 100)
+        (self.directory / 'pnpm-lock.yaml').write_text('lockfileVersion: 9.0\n', encoding='utf-8')
+        self.result = {'schema_version': 1, 'repository': self.config['repository'], 'upstream': copy.deepcopy(upstream),
+                       'components': copy.deepcopy(self.components), 'fingerprint': common.components_fingerprint(self.components),
+                       'maintenance_sha': MAINTENANCE, 'run_id': 501, 'run_number': 5,
+                       'release_tag': tag, 'image': self.config['image'], 'image_tag': tag, 'image_id': IMAGE_ID,
+                       'platform': 'linux/amd64', 'runtime_user': '1026:100', 'archive_filename': archive.name,
+                       'archive_sha256': publish.sha256(archive), 'lockfile_sha256': publish.sha256(self.directory / 'pnpm-lock.yaml'),
+                       'patch_sha256': publish.sha256(self.repo / 'patches/workspace-community.patch'),
+                       'product_manifest_sha256': publish.sha256(self.repo / 'ci/product-files.json'),
+                       'base_image': 'node:24.22.3-bookworm-slim@sha256:' + 'd' * 64,
+                       **{key: 'PASS' for key in GATES}}
+        self.verification = {'status': 'PASS', 'image_id': IMAGE_ID, **{key: 'PASS' for key in GATES}}
+        self.smoke = {'status': 'PASS', 'image_id': IMAGE_ID, 'platform': 'linux/amd64', 'user': '1026:100',
+                      'persistentMounts': 0, 'checks': SMOKE_CHECKS,
+                      'completed_at': '2026-11-28T00:00:00Z', 'elapsed_ms': 1000}
+        self.write_receipts()
+        self.environment = patch.dict(os.environ, {'GITHUB_RUN_ID': '501', 'GITHUB_RUN_NUMBER': '5', 'GITHUB_SHA': MAINTENANCE})
+        self.environment.start(); self.addCleanup(self.environment.stop)
+
+    @staticmethod
+    def write(path, value):
+        path.write_text(json.dumps(value, ensure_ascii=False) + '\n', encoding='utf-8')
+
+    def write_receipts(self):
+        self.write(self.directory / 'build-result.json', self.result)
+        self.write(self.directory / 'verification.json', self.verification)
+        self.write(self.directory / 'smoke-image.json', self.smoke)
+
+    def readonly_run(self, *args, **kwargs):
+        self.assertEqual(args, ('git', 'rev-parse', 'HEAD'), 'No Docker or other production command may run for invalid metadata')
+        return MAINTENANCE
+
+    def verify(self, result=None):
+        with patch.object(publish, 'run', side_effect=self.readonly_run):
+            return publish.verify_result(self.repo, self.directory, result or self.result)
+
+    def assert_rejected_without_publication(self):
+        self.write_receipts()
+        api = NoWritesApi()
+        with patch.object(publish, 'run', side_effect=self.readonly_run):
+            with self.assertRaises(ValueError):
+                publish.publish(self.repo, self.directory, api)
+        self.assertEqual(api.calls, [])
+
+    def complete(self, value=None):
+        return {**copy.deepcopy(value or self.result), 'status': 'complete', 'image_digest': IMAGE_DIGEST}
+
+    def test_exact_verified_archive_and_receipts_are_accepted(self):
+        self.assertEqual(self.verify(), self.directory / self.result['archive_filename'])
+
+    def test_archive_or_lockfile_checksum_failure_has_no_publication_side_effects(self):
+        for key in ('archive_sha256', 'lockfile_sha256'):
+            with self.subTest(field=key):
+                before = self.result[key]
+                self.result[key] = 'f' * 64
+                self.assert_rejected_without_publication()
+                self.result[key] = before
+
+    def test_archive_outside_artifact_directory_is_rejected_before_publication(self):
+        self.result['archive_filename'] = '../outside-linux-amd64.tar'
+        self.assert_rejected_without_publication()
+
+    def test_immutable_maintenance_and_component_identity_mismatches_never_publish(self):
+        for field, value in [('maintenance_sha', 'f' * 40), ('fingerprint', 'f' * 64),
+                             ('image_tag', 'workspace-v0.7.1-build.6'), ('patch_sha256', 'f' * 64),
+                             ('product_manifest_sha256', 'f' * 64)]:
+            with self.subTest(field=field):
+                before = self.result[field]
+                self.result[field] = value
+                self.assert_rejected_without_publication()
+                self.result[field] = before
+
+    def test_build_result_must_belong_to_the_current_workflow_run(self):
+        for field in ('run_id', 'run_number'):
+            with self.subTest(field=field):
+                before = self.result[field]
+                self.result[field] += 1
+                self.assert_rejected_without_publication()
+                self.result[field] = before
+
+    def test_every_build_gate_must_pass_even_when_overall_status_says_pass(self):
+        for field in GATES:
+            with self.subTest(gate=field):
+                self.verification[field] = 'FAIL'
+                self.assert_rejected_without_publication()
+                self.verification[field] = 'PASS'
+
+    def test_smoke_receipt_must_bind_the_same_image_user_platform_and_disposable_data(self):
+        for field, value in [('image_id', 'sha256:' + 'f' * 64), ('user', '0:0'),
+                             ('platform', 'linux/arm64'), ('persistentMounts', 1)]:
+            with self.subTest(field=field):
+                before = self.smoke[field]
+                self.smoke[field] = value
+                self.assert_rejected_without_publication()
+                self.smoke[field] = before
+
+    def test_verification_receipt_cannot_reuse_another_images_pass(self):
+        self.verification['image_id'] = 'sha256:' + 'f' * 64
+        self.assert_rejected_without_publication()
+
+    def test_notes_show_only_changed_component_with_its_official_release_and_compare_links(self):
+        previous = self.complete()
+        old = previous['components']['univer']
+        old['version'] = '1.6.1'
+        old['identity'].update(tag='v1.6.1', release_id=200, commit='f' * 40,
+                               html_url='https://github.com/dream-num/univer/releases/tag/v1.6.1')
+        previous['fingerprint'] = common.components_fingerprint(previous['components'])
+        notes = publish.release_notes(self.complete(), previous, self.config)
+        human = notes.split(common.RECEIPT_PREFIX)[0]
+        self.assertIn('v1.6.1 → v1.6.2', human)
+        self.assertIn('https://github.com/dream-num/univer/releases/tag/v1.6.2', human)
+        self.assertIn('https://github.com/dream-num/univer/compare/v1.6.1...v1.6.2', human)
+        workspace_name = next(spec['name'] for spec in self.config['components'] if spec['id'] == 'workspace')
+        self.assertNotIn('| ' + workspace_name + ' |', human)
+        self.assertEqual(common.parse_receipt(notes)['fingerprint'], self.result['fingerprint'])
+
+    def test_notes_treat_summary_only_changes_as_maintenance_not_an_upstream_release(self):
+        current = self.complete()
+        current['components']['univer']['summary'] = 'Clearer summary without a new official release'
+        human = publish.release_notes(current, self.complete(), self.config).split(common.RECEIPT_PREFIX)[0]
+        self.assertIn('维护重打包', human)
+        self.assertNotIn('v1.6.2 → v1.6.2', human)
+
+    def test_notes_escape_component_summary_table_separators_and_comment_openers(self):
+        current = self.complete()
+        current['components']['univer']['summary'] = 'Fix | calculation\n<!-- unexpected marker'
+        human = publish.release_notes(current, None, self.config).split(common.RECEIPT_PREFIX)[0]
+        self.assertIn('Fix / calculation  unexpected marker', human)
+        self.assertNotIn('<!--', human)
+
+
+if __name__ == '__main__':
+    unittest.main()
