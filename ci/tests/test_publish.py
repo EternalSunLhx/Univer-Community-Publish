@@ -93,7 +93,7 @@ class PublishTests(unittest.TestCase):
                       'persistentMounts': 0, 'checks': SMOKE_CHECKS,
                       'completed_at': '2026-11-28T00:00:00Z', 'elapsed_ms': 1000}
         self.write_receipts()
-        self.environment = patch.dict(os.environ, {'GITHUB_RUN_ID': '501', 'GITHUB_RUN_NUMBER': '5', 'GITHUB_SHA': MAINTENANCE})
+        self.environment = patch.object(publish.os, 'environ', {**os.environ, 'GITHUB_RUN_ID': '501', 'GITHUB_RUN_NUMBER': '5', 'GITHUB_SHA': MAINTENANCE})
         self.environment.start(); self.addCleanup(self.environment.stop)
 
     @staticmethod
