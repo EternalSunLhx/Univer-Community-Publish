@@ -11,3 +11,9 @@ and bundled dependency notices at /presentation/THIRD-PARTY-NOTICES.txt.
 
 Other dependencies retain their respective licenses. The Apache-2.0 license of
 this repository does not replace the licenses of separately licensed components.
+
+The optional WeCom share integration ships a pinned official @wecom/jssdk
+browser distribution under its declared MIT license, without modifying its bytes.
+Its exact version, npm archive integrity and JavaScript digest are provided at
+/vendor/wecom/provenance.json. The corresponding version directory contains
+the browser distribution and LICENSE.txt.

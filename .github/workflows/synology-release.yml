@@ -1,5 +1,5 @@
 name: Build and publish Synology community image
-run-name: Workspace ${{ inputs.official_tag }} build ${{ github.run_number }} components ${{ inputs.expected_fingerprint || 'manual' }}
+run-name: Workspace ${{ inputs.official_tag }} build ${{ github.run_number }} components ${{ inputs.expected_fingerprint || 'manual' }}${{ inputs.expected_maintenance && format(' SDK {0}', inputs.expected_maintenance) || '' }}
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +13,10 @@ on:
         type: string
       expected_fingerprint:
         description: 'Watcher: complete component matrix fingerprint (optional for a manual build)'
+        required: false
+        type: string
+      expected_maintenance:
+        description: 'SDK watcher: exact maintenance commit after its verified SDK pin (optional)'
         required: false
         type: string
 permissions:
@@ -34,6 +38,16 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify the dispatched SDK maintenance snapshot
+        env:
+          EXPECTED_MAINTENANCE: ${{ inputs.expected_maintenance }}
+        run: |
+          python3 - <<'PY'
+          import os,re
+          expected=os.environ.get('EXPECTED_MAINTENANCE','')
+          if expected and (not re.fullmatch(r'[a-f0-9]{40}',expected) or expected != os.environ['GITHUB_SHA']):
+              raise SystemExit('Maintenance main moved after SDK dispatch; rerun the watcher from current main.')
+          PY
       - name: Check publication contracts
         run: python3 -B -m unittest discover -s ci/tests -v
       - name: Pin all official stable component identities

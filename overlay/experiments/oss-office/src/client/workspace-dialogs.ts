@@ -1,5 +1,6 @@
 import { canUnlinkGitLab, documentUrl, escapeHtml as html, jsonBody, requestJson, roleLabel,
   type NodeItem, type Sharing, type SpaceItem, type WorkspaceSession, type WorkspaceUser } from './workspace-api.js';
+import { WecomShareClient, type WecomSharing } from './wecom-share.js';
 
 export function createDialog(title: string, body: string): HTMLDialogElement {
   const dialog = document.createElement('dialog'); dialog.className = 'ws-dialog';
@@ -14,7 +15,10 @@ function dialogError(dialog: HTMLDialogElement, error: unknown) {
 }
 
 export class WorkspaceDialogs {
-  constructor(private readonly fetcher: typeof fetch, private readonly notify: (message: string) => void) {}
+  private readonly wecom: WecomSharing;
+  constructor(private readonly fetcher: typeof fetch, private readonly notify: (message: string) => void, wecom?: WecomSharing) {
+    this.wecom = wecom ?? new WecomShareClient(fetcher);
+  }
   private request<T>(path: string, init?: RequestInit) { return requestJson<T>(path, init, this.fetcher); }
 
   async name(title: string, current: string, submit: (value: string) => Promise<void>, options: {
@@ -58,9 +62,24 @@ export class WorkspaceDialogs {
         : (() => { const value = new URL(location.href); value.search = ''; value.searchParams.set('space', node.spaceId); value.searchParams.set('folder', node.id); return value.href; })();
       body.innerHTML = `<p class="ws-muted">${team ? '此文件继承团队空间的成员权限，请在团队成员中管理访问。' : '邀请成员查看或编辑此文件。目录中的子文件会继承相应权限。'}</p>
         ${!team && sharing.canManage ? '<form data-invite class="ws-invite"><label class="ws-field">添加成员<input class="ws-input" data-user-query placeholder="搜索姓名或用户名" autocomplete="off"></label><select class="ws-select" data-user-result aria-label="选择用户"><option value="">请输入至少两个字符</option></select><select class="ws-select" data-role aria-label="访问权限"><option value="viewer">只读</option><option value="editor">可编辑</option></select><button class="ws-button primary" type="submit">邀请</button></form>' : ''}
-        <p class="ws-error" data-error hidden></p><div data-grants></div><div class="share-link"><label class="ws-field">文件链接<input class="ws-input" data-link readonly></label><button class="ws-button" data-copy>复制链接</button></div><p class="ws-muted">获得链接的用户仍需要登录并具备访问权限。</p>`;
+        <p class="ws-error" data-error hidden></p><div data-grants></div><div class="share-link"><label class="ws-field">文件链接<input class="ws-input" data-link readonly></label><button class="ws-button" data-copy>复制链接</button></div><p class="ws-muted">获得链接的用户仍需要登录并具备访问权限。</p><div class="dialog-footer" data-wecom-share-slot hidden></div>`;
       (body.querySelector('[data-link]') as HTMLInputElement).value = link;
       body.querySelector('[data-copy]')!.addEventListener('click', () => { void navigator.clipboard.writeText(link).then(() => this.notify('文件链接已复制。')).catch((error: unknown) => dialogError(dialog, error)); });
+      void this.wecom.configuration().then(config => {
+        if (!config.enabled || !dialog.isConnected) return;
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'ws-button';
+        button.dataset.wecomShare = ''; button.textContent = '分享到企业微信';
+        const slot = body.querySelector<HTMLElement>('[data-wecom-share-slot]')!; slot.append(button); slot.hidden = false;
+        button.addEventListener('click', () => {
+          if (button.disabled) return;
+          body.querySelector<HTMLElement>('[data-error]')!.hidden = true;
+          button.disabled = true; button.setAttribute('aria-busy', 'true');
+          void this.wecom.share({ title: node.name, link, desc: '打开文件后仍需登录并具备访问权限。' }).then(result => {
+            if (result === 'shared' && dialog.isConnected) this.notify('已分享到企业微信。');
+          }).catch((error: unknown) => { if (dialog.isConnected) dialogError(dialog, error); })
+            .finally(() => { button.disabled = false; button.removeAttribute('aria-busy'); });
+        });
+      }).catch(() => {});
       const drawGrants = () => {
         body.querySelector('[data-grants]')!.innerHTML = team ? '' : sharing.grants.length ? sharing.grants.map((grant) => `<div class="member-row"><span class="avatar small">${html(grant.displayName.slice(0, 1))}</span><span class="member-name"><b>${html(grant.displayName)}</b><small>@${html(grant.username)}</small></span>${sharing.canManage ? `<select class="ws-select" data-grant-role="${html(grant.userId)}" aria-label="${html(grant.displayName)}的权限"><option value="viewer" ${grant.role === 'viewer' ? 'selected' : ''}>只读</option><option value="editor" ${grant.role === 'editor' ? 'selected' : ''}>可编辑</option></select><button class="ws-button subtle" data-remove-grant="${html(grant.userId)}">移除</button>` : `<span class="role-badge">${roleLabel(grant.role)}</span>`}</div>`).join('') : '<p class="ws-muted">尚未添加单独的访问授权。</p>';
       };

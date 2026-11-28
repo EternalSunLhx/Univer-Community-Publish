@@ -658,6 +658,57 @@ class PublishTests(unittest.TestCase):
         self.assertIn(f'https://github.com/{self.config["repository"]}/actions/runs/501', human)
         self.assertIn(self.result['archive_sha256'], human)
 
+    def test_wecom_release_notes_compare_the_tested_sdk_and_retain_immutable_receipt(self):
+        sdk = json.loads((ROOT/'overlay/experiments/oss-office/public/vendor/wecom/provenance.json').read_text(encoding='utf-8'))
+        current = self.complete(); current['wecom_sdk'] = sdk
+        previous = self.complete(); previous['wecom_sdk'] = {**sdk, 'version': '0.1.0',
+            'tarball': 'https://registry.npmjs.org/@wecom/jssdk/-/jssdk-0.1.0.tgz'}
+        human = publish.release_notes(current, previous, self.config).split(common.RECEIPT_PREFIX)[0]
+        self.assertIn('0.1.0 → ' + sdk['version'], human)
+        self.assertIn('企业微信 JS-SDK', human)
+        self.assertNotIn('| 维护重打包 |', human)
+        self.assertEqual(common.validate_receipt(current)['wecom_sdk'], sdk)
+        previous['wecom_sdk'] = {**sdk, 'sha256': 'f' * 64}
+        with self.assertRaisesRegex(ValueError, 'immutable WeCom'):
+            publish.release_notes(current, previous, self.config)
+
+    def test_wecom_receipt_rejects_prerelease_foreign_origin_and_invalid_digest_before_publication(self):
+        sdk = json.loads((ROOT/'overlay/experiments/oss-office/public/vendor/wecom/provenance.json').read_text(encoding='utf-8'))
+        common.validate_wecom_sdk(sdk)
+        for key, value in [('version', '2.4.5-beta.1'), ('license', 'unknown'), ('tarball', 'https://example.com/evil.tgz'),
+                           ('sha256', 'no'), ('sha384', 'bad'), ('integrity', 'sha512-bad'), ('documentation', 'https://example.com/')]:
+            with self.subTest(key=key):
+                record = self.complete(); record['wecom_sdk'] = {**sdk, key: value}
+                with self.assertRaises(ValueError): common.validate_receipt(record)
+
+    def test_wecom_result_must_match_maintenance_pin_and_exact_script_bytes(self):
+        source = ROOT/'overlay/experiments/oss-office/public/vendor/wecom'
+        sdk = json.loads((source/'provenance.json').read_text(encoding='utf-8'))
+        target = self.repo/'overlay/experiments/oss-office/public/vendor/wecom'
+        (target/sdk['version']).mkdir(parents=True)
+        self.write(target/'provenance.json', sdk)
+        script = target/sdk['version']/'wecom.global.prod.js'
+        script.write_bytes((source/sdk['version']/'wecom.global.prod.js').read_bytes())
+        self.result['wecom_sdk'] = sdk
+        self.assertEqual(self.verify().name, self.result['archive_filename'])
+        script.write_bytes(b'changed after verification')
+        self.assert_rejected_without_publication()
+
+    def test_wecom_publish_checks_pinned_npm_metadata_without_credentials(self):
+        from io import BytesIO
+        sdk = json.loads((ROOT/'overlay/experiments/oss-office/public/vendor/wecom/provenance.json').read_text(encoding='utf-8'))
+        metadata = {'name': sdk['name'], 'version': sdk['version'], 'license': 'MIT',
+                    'dist': {'tarball': sdk['tarball'], 'integrity': sdk['integrity']}}
+        def response(request, timeout):
+            self.assertTrue(request.full_url.startswith('https://registry.npmjs.org/'))
+            self.assertNotIn('Authorization', request.headers)
+            return BytesIO(json.dumps(metadata).encode())
+        with patch.object(publish.urllib.request, 'urlopen', side_effect=response):
+            publish.verify_wecom_registry(sdk)
+            metadata['dist']['integrity'] = 'changed'
+            with self.assertRaisesRegex(ValueError, 'Official WeCom'):
+                publish.verify_wecom_registry(sdk)
+
     def test_notes_escape_component_summary_table_separators_and_comment_openers(self):
         current = self.complete()
         current['components']['univer']['summary'] = 'Fix | calculation\n<!-- unexpected marker'

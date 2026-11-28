@@ -26,5 +26,9 @@ services:
       GITLAB_CLIENT_SECRET: ""
       # 留空自动使用 POC_PUBLIC_ORIGIN + /api/auth/gitlab/callback。
       GITLAB_CALLBACK_URL: ""
+      # 【可选】企业微信内选择联系人/群分享；按 Wiki 配好自建应用后启用。
+      WECOM_SHARE_ENABLED: "false"
+      WECOM_CORP_ID: ""
+      WECOM_APP_SECRET: ""
     volumes:
       - /volume1/docker/univer-community/data:/data

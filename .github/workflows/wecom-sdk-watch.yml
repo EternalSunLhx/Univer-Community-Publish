@@ -1,0 +1,28 @@
+name: Watch official WeCom JS-SDK
+run-name: Check official npm WeCom SDK stable release
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: wecom-sdk-watch
+  cancel-in-progress: false
+jobs:
+  watch:
+    if: github.repository == 'EternalSunLhx/Univer-Community-Publish' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check publication and official SDK update contracts
+        run: python3 -B -m unittest discover -s ci/tests -v
+      - name: Pin a verified official SDK and dispatch the full image pipeline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ci/wecom_sdk.py --repo .

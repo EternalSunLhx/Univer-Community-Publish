@@ -11,6 +11,7 @@ import { officeKind, type OfficeKind } from '../../shared/office-model.js';
 import type { createCommunityAuth } from './auth.js';
 import type { CommunityCatalog, LocalOfficeAuthority } from './catalog.js';
 import { validNodeName } from './document-names.js';
+import type { WecomSharing } from './wecom-sharing.js';
 
 export function nodeItem(node: NodeSummary, kind: OfficeKind = 'sheet') {
   return {
@@ -29,6 +30,7 @@ export function createCommunityRoutes(options: {
   rooms: () => Rooms;
   nativeRooms: () => NativeOfficeRooms;
   store: DocumentStore;
+  wecom?: WecomSharing;
 }) {
   const { catalog, authority, auth } = options;
   async function item(node: NodeSummary) {
@@ -50,6 +52,14 @@ export function createCommunityRoutes(options: {
   });
   router.use(auth.router);
   router.use(async (request, _response, next) => { await authority.principal(request.headers.cookie); next(); });
+
+  router.get('/integrations/wecom', (_request, response) => response.json(options.wecom?.publicConfig() ?? { enabled: false }));
+  router.post('/integrations/wecom/signature', async (request, response) => {
+    if (!options.wecom) throw new HttpError(503, 'WECOM_SHARE_DISABLED', '尚未启用企业微信分享。');
+    if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)
+      || Object.keys(request.body).some(key => key !== 'url')) throw invalid();
+    response.json(await options.wecom.signature(request.body.url));
+  });
 
   router.get('/spaces', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);

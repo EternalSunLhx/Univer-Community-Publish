@@ -496,12 +496,39 @@ def components_fingerprint(components):
     return hashlib.sha256(raw).hexdigest()
 
 
+def validate_wecom_sdk(value):
+    fields = {'name', 'version', 'license', 'tarball', 'integrity', 'sha256', 'sha384', 'documentation', 'share_api'}
+    if (not isinstance(value, dict) or set(value) != fields or value.get('name') != '@wecom/jssdk'
+            or value.get('license') != 'MIT' or not isinstance(value.get('version'), str)
+            or not VERSION.fullmatch(value['version'])
+            or value.get('tarball') != f'https://registry.npmjs.org/@wecom/jssdk/-/jssdk-{value["version"]}.tgz'
+            or not isinstance(value.get('sha256'), str) or not SHA256.fullmatch(value['sha256'])
+            or value.get('documentation') != 'https://developer.work.weixin.qq.com/document/path/90547'
+            or value.get('share_api') != 'https://developer.work.weixin.qq.com/document/path/100505'):
+        raise ValueError('Invalid official WeCom SDK identity')
+    try:
+        integrity = value['integrity']
+        if not isinstance(integrity, str) or not integrity.startswith('sha512-'):
+            raise ValueError()
+        archive = base64.b64decode(integrity[7:], validate=True)
+        script = base64.b64decode(value['sha384'], validate=True)
+        if (len(archive) != 64 or len(script) != 48
+                or base64.b64encode(archive).decode() != integrity[7:]
+                or base64.b64encode(script).decode() != value['sha384']):
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise ValueError('Invalid WeCom archive integrity or script SRI') from None
+    return value
+
+
 def validate_receipt(record):
     if (not isinstance(record, dict) or type(record.get('schema_version')) is not int
             or record['schema_version'] not in (1, 2) or record.get('status') != 'complete'):
         raise ValueError('Unsupported complete publication receipt')
     validate_snapshot(record.get('upstream')); checked_sha(record.get('maintenance_sha'))
     validate_components(record.get('components'))
+    if 'wecom_sdk' in record:
+        validate_wecom_sdk(record['wecom_sdk'])
     if (record['components']['workspace']['identity'] != record['upstream']
             or record.get('fingerprint') != components_fingerprint(record['components'])):
         raise ValueError('Publication receipt differs from its component identities/fingerprint')

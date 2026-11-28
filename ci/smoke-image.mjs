@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -76,6 +76,21 @@ export async function smokeImage(image, receipt) {
       assert.ok((await response.arrayBuffer()).byteLength > 0, 'Production JavaScript must not be empty.');
     }
     checks.push('production-html-and-javascript');
+    const sdkIdentityResponse = await request('/vendor/wecom/provenance.json');
+    assert.equal(sdkIdentityResponse.status, 200);
+    const sdkIdentity = await sdkIdentityResponse.json();
+    assert.equal(sdkIdentity.name, '@wecom/jssdk'); assert.equal(sdkIdentity.license, 'MIT');
+    assert.match(sdkIdentity.version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u);
+    assert.match(sdkIdentity.sha256, /^[0-9a-f]{64}$/u);
+    const sdk = await request(`/vendor/wecom/${sdkIdentity.version}/wecom.global.prod.js`);
+    assert.equal(sdk.status, 200, 'The pinned optional WeCom SDK must be served by the image.');
+    assert.equal(createHash('sha256').update(new Uint8Array(await sdk.arrayBuffer())).digest('hex'),
+      sdkIdentity.sha256);
+    const sdkNotice = await request(`/vendor/wecom/${sdkIdentity.version}/LICENSE.txt`);
+    assert.equal(sdkNotice.status, 200); assert.match(await sdkNotice.text(), /MIT/u);
+    const icon = await request('/share-icon.png');
+    assert.equal(icon.status, 200); assert.match(icon.headers.get('content-type') ?? '', /image\/png/u);
+    checks.push('wecom-vendor-integrity-and-notice');
 
     const username = `smoke-${randomBytes(8).toString('hex')}`;
     const password = `Smoke-${randomBytes(24).toString('base64url')}!`;
@@ -90,6 +105,9 @@ export async function smokeImage(image, receipt) {
     assert.equal(session.status, 200);
     assert.equal((await session.json()).authenticated, true);
     checks.push('password-registration-and-session');
+    const wecom = await request('/api/integrations/wecom', {}, cookie);
+    assert.equal(wecom.status, 200); assert.deepEqual(await wecom.json(), { enabled: false });
+    checks.push('wecom-disabled-by-default');
     const spacesResponse = await request('/api/spaces', {}, cookie);
     assert.equal(spacesResponse.status, 200);
     const space = (await spacesResponse.json()).spaces.find(value => value.type === 'personal' && value.canCreate);

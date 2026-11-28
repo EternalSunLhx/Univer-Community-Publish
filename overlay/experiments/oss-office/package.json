@@ -10,11 +10,11 @@
   "scripts": {
     "dev:server": "node --import tsx src/server/main.ts",
     "dev:web": "vite --host 127.0.0.1",
-    "build:client": "vite build",
+    "build:client": "node scripts/verify-vendor.mjs && vite build",
     "build:server": "node scripts/prepare-product.mjs && node scripts/build-server.mjs",
     "build": "pnpm build:client && pnpm build:server",
     "typecheck": "node scripts/prepare-product.mjs && tsc -p tsconfig.json --noEmit",
-    "test": "node scripts/prepare-product.mjs && node scripts/test.mjs",
+    "test": "node scripts/verify-vendor.mjs && node scripts/prepare-product.mjs && node scripts/test.mjs",
     "start": "node dist/server/main.js"
   },
   "dependencies": {

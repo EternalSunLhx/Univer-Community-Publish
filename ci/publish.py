@@ -9,17 +9,18 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from urllib.parse import urlencode
+import urllib.request
+from urllib.parse import quote, urlencode
 
 try:
     from .release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
                                 components_fingerprint, components_snapshot, load_config, parse_receipt,
-                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt,
+                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt, validate_wecom_sdk,
                                 verify_component_source)
 except ImportError:
     from release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
                                 components_fingerprint, components_snapshot, load_config, parse_receipt,
-                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt,
+                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt, validate_wecom_sdk,
                                 verify_component_source)
 
 PENDING_PREFIX = '<!-- univer-community-pending:'
@@ -47,9 +48,35 @@ def verify_sources(api, components):
             raise ValueError('An official release changed after verification: ' + expected['repository'])
 
 
+def verify_wecom_registry(sdk):
+    validate_wecom_sdk(sdk)
+    url = 'https://registry.npmjs.org/' + quote('@wecom/jssdk', safe='') + '/' + sdk['version']
+    try:
+        request = urllib.request.Request(url, headers={'User-Agent': 'Univer-Community-Publish'})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError()
+        current = json.loads(raw)
+        if (current.get('name') != '@wecom/jssdk' or current.get('version') != sdk['version']
+                or current.get('license') != 'MIT' or current.get('dist', {}).get('tarball') != sdk['tarball']
+                or current.get('dist', {}).get('integrity') != sdk['integrity']):
+            raise ValueError()
+    except Exception:
+        raise ValueError('Official WeCom SDK metadata differs from the verified pinned artifact') from None
+
+
 def verify_result(repo, directory, result):
     config = load_config(repo)
     validate_components(result['components'], config)
+    wecom_pin = repo / 'overlay/experiments/oss-office/public/vendor/wecom/provenance.json'
+    if wecom_pin.exists() or 'wecom_sdk' in result:
+        sdk = validate_wecom_sdk(result.get('wecom_sdk'))
+        if not wecom_pin.is_file() or sdk != json.loads(wecom_pin.read_text(encoding='utf-8')):
+            raise ValueError('Bundled WeCom SDK differs from the pinned maintenance source')
+        script = wecom_pin.parent / sdk['version'] / 'wecom.global.prod.js'
+        if sha256(script) != sdk['sha256']:
+            raise ValueError('Pinned WeCom SDK bytes differ from the tested build')
     tag = receipt_publication_tag(result)
     short_image = 'offline_image' in result
     if short_image:
@@ -151,6 +178,17 @@ def release_notes(result, previous, config):
             right = identity['commit'] if identity.get('kind') == 'branch' or old['identity'].get('kind') == 'branch' else identity['tag']
             link += ' · [全部差异](https://github.com/' + identity['repository'] + '/compare/' + left + '...' + right + ')'
         lines.append('| ' + spec.get('name', key) + ' | ' + before + ' → ' + component_label(current) + ' | ' + summary + ' ' + link + ' |')
+    wecom = result.get('wecom_sdk')
+    if wecom:
+        validate_wecom_sdk(wecom)
+        old = previous.get('wecom_sdk') if previous else None
+        if old and old['version'] == wecom['version'] and old != wecom:
+            raise ValueError('An immutable WeCom SDK version changed identity')
+        if old != wecom:
+            changed += 1
+            before = old['version'] if old else '首次打包'
+            lines.append('| 企业微信 JS-SDK | ' + before + ' → ' + wecom['version']
+                         + ' | 官方 npm 发布包；版本、资源完整性与接口契约已校验。[官方包](https://www.npmjs.com/package/@wecom/jssdk/v/' + wecom['version'] + ') |')
     if not changed:
         detail = ('改用北京时间日期版本，统一 Release、Docker 标签和离线包命名；附件保留镜像与 SHA256SUMS。'
                   if result['schema_version'] == 2 and previous and previous['schema_version'] == 1
@@ -161,16 +199,19 @@ def release_notes(result, previous, config):
         current = result['components'][spec['id']]
         identity = current['identity']
         lines.append('| ' + spec.get('name', spec['id']) + ' | [' + component_label(current) + '](' + identity['html_url'] + ') |')
+    if wecom:
+        lines.append('| 企业微信 JS-SDK | [' + wecom['version'] + '](https://www.npmjs.com/package/@wecom/jssdk/v/' + wecom['version'] + ') |')
     lines += ['', '### 社区适配与验证', '',
               '- 开源 Univer Sheets / Docs 与 PPTist 演示编辑器；支持 XLSX、DOCX、PPTX 导入导出，共用 GitLab、账号、空间和文件权限。单元格图片菜单仅在 Excel 中显示。',
               '- 同目录新建或导入文件重名时自动追加 (2)、(3) 等序号，新建弹窗也直接预填可用名称；手动重命名撞名会明确提示冲突，原文件内容与权限保持。现有历史重名文件不会自动改名。',
               '- 保存与删除、移动、权限变更统一排序；已打开的旧页面不能在删除或撤权成功后继续提交。网页前台约每 3 秒复核目录和访问权限，失权后保留本地草稿并停止编辑。',
+              '- 可选企业微信原生会话分享：配置自建应用后显示“分享到企业微信”，由用户选择联系人或群。随包提供固定版本官方 SDK 和校验记录；真实企微后台配置与客户端联调步骤见 Wiki。',
               '- Excel 继续使用 Yjs 协同；Word/PPT 使用版本比较保存，冲突时保留草稿并提示重新读取，不提供逐字实时合并。复杂 Office 格式不保证无损往返。PPTist 的 AGPL 许可和对应源码随镜像提供。',
               '- 兼容补丁包含选定服务代码的前移植与 SQLite schema V37；不加载商业 SDK。后续官方版本需补丁、类型检查、测试、构建和容器实测全部通过。',
               '- 本次通过：类型检查、应用测试、生产构建、依赖边界审计，以及真实容器的健康检查、注册登录、三类文件创建、Word/PPT 保存、DOCX/XLSX 导出及 PPT 编辑器资源检查。',
               '- 维护提交：[' + result['maintenance_sha'][:12] + '](https://github.com/' + config['repository'] + '/commit/' + result['maintenance_sha'] + ')；来源与组件清单记录在本页，验证日志见[构建记录](https://github.com/' + config['repository'] + '/actions/runs/' + str(result['run_id']) + ')。', '',
               '### 部署', '',
-              '下载本页镜像与 `SHA256SUMS`，执行 `sha256sum -c SHA256SUMS` 和 `docker load -i ' + result['archive_filename'] + '`；再按 [README 的 YAML 示例和群晖部署流程](https://github.com/' + config['repository'] + '#readme) 填写访问地址和 GitLab 应用信息。',
+              '下载本页镜像与 `SHA256SUMS`，执行 `sha256sum -c SHA256SUMS` 和 `docker load -i ' + result['archive_filename'] + '`；再按 [Wiki 的 YAML 示例和群晖部署流程](https://github.com/' + config['repository'] + '/wiki/群晖部署) 填写访问地址。GitLab 和企业微信配置也在 Wiki；[README](https://github.com/' + config['repository'] + '#readme) 保留功能与支持范围。',
               '离线导入后部署：`image: ' + deployment_image + '`']
     if 'offline_image' in result:
         lines.append('GHCR 在线镜像：`' + registry_image + '`')
@@ -284,6 +325,8 @@ def publish(repo, directory, api):
     result = json.loads((directory / 'build-result.json').read_text(encoding='utf-8'))
     archive = verify_result(repo, directory, result)
     verify_sources(api, result['components'])
+    if 'wecom_sdk' in result:
+        verify_wecom_registry(result['wecom_sdk'])
     target = config['repository']; tag = result['release_tag']
     display_name = ('Univer Community ' + result['publication_version']
                     if result['schema_version'] == 2 else 'workspace-' + result['upstream']['tag'])

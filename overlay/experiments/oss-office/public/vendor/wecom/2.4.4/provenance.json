@@ -1,0 +1,11 @@
+{
+  "name": "@wecom/jssdk",
+  "version": "2.4.4",
+  "license": "MIT",
+  "tarball": "https://registry.npmjs.org/@wecom/jssdk/-/jssdk-2.4.4.tgz",
+  "integrity": "sha512-CoMxyTvlpR2sz+KC+0kfnbdJj19EjJg7HAU/52LUW6dPUDEvW3NV40LNhWUnvqFg49y3zJswyGVFeraDcKc0Kw==",
+  "sha256": "6a99cd5a09794bc4a267be3103c33dd0e5782491891121c66014e4fdf518ad8a",
+  "sha384": "58T8QqVW4IseQxZ1mXd4kc17bxqd7EJTWvRp+7TlmYAyprNKkgJhP2+xYGhdDczy",
+  "documentation": "https://developer.work.weixin.qq.com/document/path/90547",
+  "share_api": "https://developer.work.weixin.qq.com/document/path/100505"
+}

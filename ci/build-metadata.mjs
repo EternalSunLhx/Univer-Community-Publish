@@ -86,13 +86,17 @@ export async function buildMetadata(planPath, output) {
       || !/^[0-9a-f]{64}$/.test(presentation.sourceArchiveSha256 ?? '')) throw new Error('The presentation build identity or license/source audit failed.');
   }
   const testCount = /(?:#|ℹ) tests (\d+)/u.exec(testsLog)?.[1];
+  const wecom = await json(join(output, 'bundle/dist/client/vendor/wecom/provenance.json'));
+  if (wecom.name !== '@wecom/jssdk' || wecom.license !== 'MIT' || !/^\d+\.\d+\.\d+$/.test(wecom.version ?? '')
+    || await sha256(join(output, `bundle/dist/client/vendor/wecom/${wecom.version}/wecom.global.prod.js`)) !== wecom.sha256
+    || !smoke.checks.includes('wecom-vendor-integrity-and-notice')) throw new Error('The bundled WeCom SDK identity was not verified.');
   const result = { ...plan, image_id: imageId, local_image_digest: imageId, local_image_digest_kind: 'docker-local-image-id',
     local_repo_digests: inspected.RepoDigests ?? [], base_image: base, archive_filename: archive,
     archive_sha256: await sha256(archivePath), lockfile_sha256: await sha256(join(output, 'pnpm-lock.yaml')),
     platform: 'linux/amd64', runtime_user: '1026:100', tests: 'PASS', ...(testCount ? { tests_count: Number(testCount) } : {}),
     typecheck: 'PASS', production_build: 'PASS', production_dependencies: 'PASS', image_smoke: 'PASS',
     smoke_checks: smoke.checks, offline_archive_audit: 'PASS', built_at: new Date().toISOString(),
-    ...(presentation ? { presentation } : {}),
+    ...(presentation ? { presentation } : {}), wecom_sdk: wecom,
     artifacts: (await readdir(output, { withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name).sort() };
   await writeFile(join(output, 'build-result.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
   return result;

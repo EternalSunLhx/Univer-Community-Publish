@@ -7,8 +7,9 @@ import { DocumentStore } from '../store.js';
 import { createCommunityAuth, type AuthTestDependencies } from './auth.js';
 import { LocalOfficeAuthority, openCommunityCatalog } from './catalog.js';
 import { createCommunityRoutes } from './routes.js';
+import { WecomSharing } from './wecom-sharing.js';
 
-export async function createCommunityServer(config: ServerConfig, dependencies: AuthTestDependencies = {}) {
+export async function createCommunityServer(config: ServerConfig, dependencies: AuthTestDependencies & { wecomFetch?: typeof fetch } = {}) {
   const store = new DocumentStore(config.dataDirectory);
   await store.initialize();
   let catalog: Awaited<ReturnType<typeof openCommunityCatalog>> | undefined;
@@ -17,7 +18,8 @@ export async function createCommunityServer(config: ServerConfig, dependencies: 
     const auth = await createCommunityAuth(catalog, config, dependencies);
     const authority = new LocalOfficeAuthority(catalog, auth.identity);
     let application: Awaited<ReturnType<typeof createPocServer>>;
-    const apiRouter = createCommunityRoutes({ catalog, authority, auth, publicOrigin: config.publicOrigin, store,
+    const wecom = config.wecomShare ? new WecomSharing(config.wecomShare, config.publicOrigin, dependencies.wecomFetch, dependencies.now) : undefined;
+    const apiRouter = createCommunityRoutes({ catalog, authority, auth, publicOrigin: config.publicOrigin, store, wecom,
       rooms: () => application.services.rooms, nativeRooms: () => application.services.nativeRooms });
     const errorHandler: ErrorRequestHandler = (error: unknown, _request, response, next) => {
       if (error instanceof ApplicationError) { response.status(error.status).json({ error: { code: error.code, message: error.message, ...(error.field ? { field: error.field } : {}) } }); return; }

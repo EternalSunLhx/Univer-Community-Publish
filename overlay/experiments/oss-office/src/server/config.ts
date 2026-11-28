@@ -12,6 +12,7 @@ export interface ServerConfig {
   sessionTtlMs?: number;
   sessionCookieName?: string;
   gitlabOAuth?: { issuerUrl: string; clientId: string; clientSecret: string; callbackUrl: string } | null;
+  wecomShare?: { corpId: string; appSecret: string } | null;
 }
 
 export const MAX_UPDATE_BYTES = 2 * 1024 * 1024;
@@ -41,10 +42,16 @@ export function loadServerConfig(environment = process.env): ServerConfig {
   const sessionCookieName = environment.OFFICE_SESSION_COOKIE_NAME?.trim();
   if (sessionCookieName && !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(sessionCookieName)) throw invalid('OFFICE_SESSION_COOKIE_NAME is invalid.');
   if (!passwordAuthEnabled && !clientId) throw invalid('Keep password sign-in enabled until GitLab is configured.');
+  const wecomEnabled = flag(environment.WECOM_SHARE_ENABLED, false);
+  const corpId = environment.WECOM_CORP_ID?.trim(), appSecret = environment.WECOM_APP_SECRET?.trim();
+  if (wecomEnabled && (!corpId || !/^[A-Za-z0-9_-]{2,128}$/u.test(corpId) || !appSecret || appSecret.length > 512)) {
+    throw invalid('WECOM_CORP_ID and WECOM_APP_SECRET are required when WECOM_SHARE_ENABLED=true.');
+  }
   return {
     host: environment.POC_HOST ?? '127.0.0.1', port,
     dataDirectory: resolve(environment.POC_DATA_DIR ?? '.data/oss-community'), publicOrigin,
     passwordAuthEnabled, registrationEnabled: flag(environment.REGISTRATION_ENABLED, true),
+    wecomShare: wecomEnabled ? { corpId: corpId!, appSecret: appSecret! } : null,
     ...(sessionCookieName ? { sessionCookieName } : {}),
     gitlabOAuth: clientId && clientSecret ? {
       issuerUrl: origin(issuerUrl!),
