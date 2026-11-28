@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      COMMUNITY_SOURCE: ${{ runner.temp }}/univer-community-source-${{ github.run_id }}
+      COMMUNITY_SOURCE: /tmp/univer-community-source-${{ github.run_id }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
