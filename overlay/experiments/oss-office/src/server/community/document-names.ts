@@ -38,8 +38,14 @@ export class CatalogNames {
   uniqueName(spaceId: string, parentId: string | null, requested: string, maximum = 180): string {
     const name = validNodeName(requested, maximum), occupied = this.occupied(spaceId, parentId);
     if (!occupied.has(key(name))) return name;
-    for (let index = 2; index <= occupied.size + 2; index++) {
-      const suffix = ` (${index})`, candidate = shortened(name, maximum - suffix.length) + suffix;
+    let base = name, start = 2;
+    const numbered = /^(.*) \(([1-9]\d*)\)$/u.exec(name), sequence = Number(numbered?.[2]);
+    // Two dialogs may suggest the same numbered name; continue that sequence on collision.
+    if (numbered && Number.isSafeInteger(sequence) && sequence <= Number.MAX_SAFE_INTEGER - occupied.size - 2) {
+      base = numbered[1]!; start = sequence + 1;
+    }
+    for (let offset = 0; offset <= occupied.size + 1; offset++) {
+      const suffix = ` (${start + offset})`, candidate = shortened(base, maximum - suffix.length) + suffix;
       if (!occupied.has(key(candidate))) return candidate;
     }
     throw new HttpError(409, 'NAME_CONFLICT', '当前目录的名称无法分配，请换一个名称。');

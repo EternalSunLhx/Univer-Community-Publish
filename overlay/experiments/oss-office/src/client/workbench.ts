@@ -48,6 +48,7 @@ export class Workbench {
   private currentNode: NodeItem | null = null;
   private editor: EditorHandle | null = null;
   private importing = false;
+  private openingCreate: number | null = null;
   private routeVersion = 0;
   private search = '';
   private listingUnavailable = false;
@@ -397,11 +398,24 @@ export class Workbench {
     const createKind = (Object.keys(OFFICE_FORMATS) as OfficeKind[]).find(kind => action === `create-${kind}`);
     if (createKind || action === 'create-folder') {
       if (!this.page.canCreate || !this.route.space || this.route.view || this.route.document) throw new Error('当前目录没有新建文件的权限。');
+      if (this.openingCreate === this.routeVersion) return;
       const destination = { spaceId: this.route.space, parentId: this.route.folder ?? null };
-      await this.dialogs.name(createKind ? `新建${OFFICE_FORMATS[createKind].label}` : '新建文件夹', createKind ? OFFICE_FORMATS[createKind].defaultName : '新建文件夹', async (name) => {
-      if (action === 'create-folder') { await this.request('/api/folders', { method: 'POST', ...jsonBody({ ...destination, name }) }); await this.navigate({ space: destination.spaceId, ...(destination.parentId ? { folder: destination.parentId } : {}) }); }
-      else { const result = await this.request<{ id: string; documentId?: string }>('/api/documents', { method: 'POST', ...jsonBody({ ...destination, name, kind: createKind }) }); await this.navigate({ document: result.documentId ?? result.id }); }
-    }); return; }
+      const generation = this.routeVersion, kind = createKind ?? 'folder';
+      const suggest = async (name: string) => (await this.request<{ name: string }>('/api/nodes/suggest-name', {
+        method: 'POST', ...jsonBody({ ...destination, name, kind }), signal: AbortSignal.timeout(8000),
+      })).name;
+      this.openingCreate = generation;
+      try {
+        const initial = await suggest(createKind ? OFFICE_FORMATS[createKind].defaultName : '新建文件夹');
+        if (generation !== this.routeVersion || this.disposed) return;
+        await this.dialogs.name(createKind ? `新建${OFFICE_FORMATS[createKind].label}` : '新建文件夹', initial, async (name) => {
+          if (generation !== this.routeVersion || this.disposed) throw new Error('当前目录已变化，请重新打开新建窗口。');
+          if (action === 'create-folder') { await this.request('/api/folders', { method: 'POST', ...jsonBody({ ...destination, name }) }); if (generation === this.routeVersion && !this.disposed) await this.navigate({ space: destination.spaceId, ...(destination.parentId ? { folder: destination.parentId } : {}) }); }
+          else { const result = await this.request<{ id: string; documentId?: string }>('/api/documents', { method: 'POST', ...jsonBody({ ...destination, name, kind: createKind }) }); if (generation === this.routeVersion && !this.disposed) await this.navigate({ document: result.documentId ?? result.id }); }
+        }, { suggest, maxLength: kind === 'folder' ? 255 : 180 });
+      } finally { if (this.openingCreate === generation) this.openingCreate = null; }
+      return;
+    }
     if (action === 'restore-trash' && nodeId) { await this.request(`/api/trash-batches/${encodeURIComponent(nodeId)}/restore`, { method: 'POST', ...jsonBody({}) }); await this.openRoute(this.route); this.notify('文件已恢复。'); return; }
     const node = action.endsWith('current') ? this.currentNode : this.page.items.find((item) => item.id === nodeId);
     if (!node) return;

@@ -83,6 +83,29 @@ export function createCommunityRoutes(options: {
     }
     response.json({ items });
   });
+  router.post('/nodes/suggest-name', async (request, response) => {
+    const { user } = await authority.principal(request.headers.cookie);
+    const input = request.body;
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+      || Object.keys(input).some(key => !['spaceId', 'parentId', 'name', 'kind'].includes(key))
+      || !['sheet', 'doc', 'slide', 'folder'].includes(input.kind)) throw invalid();
+    const spaceId = identifier(input.spaceId), parentId = input.parentId == null ? null : identifier(input.parentId);
+    const maximum = input.kind === 'folder' ? 255 : 180, requested = validNodeName(input.name, maximum);
+    // A suggestion reserves nothing. The final creation still allocates atomically.
+    const name = await catalog.mutations.run(async () => {
+      if (parentId === null) {
+        const space = await catalog.access.resolveSpace(user.id, spaceId);
+        if (!space) throw new HttpError(404, 'NOT_FOUND', 'The space was not found.');
+        if (!space.capabilities.createAtRoot) throw new HttpError(403, 'FORBIDDEN', '你没有在此目录创建文件的权限。');
+      } else {
+        const parent = await catalog.access.resolveNode(user.id, parentId);
+        if (!parent || parent.spaceId !== spaceId) throw new HttpError(404, 'NOT_FOUND', 'The folder was not found.');
+        if (!parent.capabilities.createChildren) throw new HttpError(403, 'FORBIDDEN', '你没有在此目录创建文件的权限。');
+      }
+      return catalog.names.uniqueName(spaceId, parentId, requested, maximum);
+    });
+    response.json({ name });
+  });
   router.post('/folders', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);
     const spaceId = identifier(request.body?.spaceId), parentNodeId = request.body?.parentId == null ? null : identifier(request.body.parentId);

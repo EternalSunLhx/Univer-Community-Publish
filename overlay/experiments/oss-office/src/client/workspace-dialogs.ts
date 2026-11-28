@@ -17,14 +17,33 @@ export class WorkspaceDialogs {
   constructor(private readonly fetcher: typeof fetch, private readonly notify: (message: string) => void) {}
   private request<T>(path: string, init?: RequestInit) { return requestJson<T>(path, init, this.fetcher); }
 
-  async name(title: string, current: string, submit: (value: string) => Promise<void>) {
-    const dialog = createDialog(title, `<form data-name-form><label class="ws-field">名称<input class="ws-input" name="name" maxlength="120" value="${html(current)}" required autofocus></label><p class="ws-error" data-error hidden></p><div class="dialog-footer"><button type="button" class="ws-button" data-cancel>取消</button><button class="ws-button primary" type="submit">确定</button></div></form>`);
+  async name(title: string, current: string, submit: (value: string) => Promise<void>, options: {
+    suggest?: (value: string) => Promise<string>; maxLength?: number;
+  } = {}) {
+    const dialog = createDialog(title, `<form data-name-form><label class="ws-field">名称<input class="ws-input" name="name" maxlength="${options.maxLength ?? 120}" value="${html(current)}" required autofocus></label><p class="ws-error" data-error hidden></p><div class="dialog-footer"><button type="button" class="ws-button" data-cancel>取消</button><button class="ws-button primary" type="submit">确定</button></div></form>`);
+    const input = dialog.querySelector<HTMLInputElement>('[name="name"]')!;
+    let generation = 0, submitting = false, suggested = current;
+    input.addEventListener('input', () => { generation++; });
+    if (options.suggest) input.addEventListener('blur', () => {
+      const value = input.value, name = value.trim();
+      if (!name || name === suggested || submitting) return;
+      const request = ++generation;
+      void options.suggest!(name).then(next => {
+        if (!dialog.isConnected || submitting || request !== generation || input.value !== value || document.activeElement === input) return;
+        input.value = next; suggested = next;
+        dialog.querySelector<HTMLElement>('[data-error]')!.hidden = true;
+      }).catch((error: unknown) => {
+        if (dialog.isConnected && !submitting && request === generation && input.value === value) dialogError(dialog, error);
+      });
+    });
     dialog.querySelector('[data-cancel]')!.addEventListener('click', () => dialog.close());
     dialog.querySelector('form')!.addEventListener('submit', (event) => {
       event.preventDefault();
+      if (submitting) return;
+      submitting = true; generation++;
       const button = dialog.querySelector<HTMLButtonElement>('[type="submit"]')!; button.disabled = true;
-      const value = (dialog.querySelector('[name="name"]') as HTMLInputElement).value.trim();
-      void submit(value).then(() => dialog.close()).catch((error: unknown) => dialogError(dialog, error)).finally(() => { button.disabled = false; });
+      const value = input.value.trim();
+      void submit(value).then(() => dialog.close()).catch((error: unknown) => dialogError(dialog, error)).finally(() => { submitting = false; button.disabled = false; });
     });
   }
 

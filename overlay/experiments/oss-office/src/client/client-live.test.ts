@@ -28,6 +28,7 @@ async function fixture(t: test.TestContext, options: { path?: string; editor?: E
     const path = String(input); calls.push(path);
     if (path === '/api/session') return reply({ authenticated: true, user, passwordAuthEnabled: true, gitlabOAuthEnabled: false });
     if (path === '/api/spaces') return reply({ spaces: [space] });
+    if (path === '/api/nodes/suggest-name') return reply({ name: (JSON.parse(String(init.body)) as { name: string }).name });
     if (options.handler) return options.handler(path, init);
     if (offline) throw new TypeError('network offline');
     if (status !== 200) return reply({ error: { code: 'NOT_FOUND', message: '文件已不可访问。' } }, status);

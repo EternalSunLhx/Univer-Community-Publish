@@ -34,7 +34,8 @@ function fetcher(handler: (path: string, init: RequestInit) => Response | Promis
   return (async (path, init = {}) => handler(String(path), init)) as typeof fetch;
 }
 function shellFetch(handler: (path: string, init: RequestInit) => Response | Promise<Response>): typeof fetch {
-  return fetcher((path, init) => path === '/api/session' ? json(session) : path === '/api/spaces' ? json({ spaces: [personal, team] }) : handler(path, init));
+  return fetcher((path, init) => path === '/api/session' ? json(session) : path === '/api/spaces' ? json({ spaces: [personal, team] })
+    : path === '/api/nodes/suggest-name' ? json({ name: (JSON.parse(String(init.body)) as { name: string }).name }) : handler(path, init));
 }
 
 test('GitLab-only login keeps the document return path and shows a friendly OAuth error', async t => {
