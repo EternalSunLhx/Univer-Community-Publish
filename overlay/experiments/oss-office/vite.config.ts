@@ -1,5 +1,5 @@
 import { defineConfig } from "vite";
-import { SDK_VERSION } from './src/shared/sdk-version';
+import { SDK_VERSION } from './src/shared/sdk-version.js';
 
 export default defineConfig({
   server: {
