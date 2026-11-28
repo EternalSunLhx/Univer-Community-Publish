@@ -72,7 +72,7 @@ test('the file browser escapes names and follows server capabilities and team tr
   await workbench.navigate({ space: 'team' });
   assert.match(root.querySelector<HTMLAnchorElement>('[data-view="trash"]')!.href, /space=team/u);
   root.querySelector<HTMLAnchorElement>('[data-view="trash"]')!.click(); await tick();
-  assert.ok(paths.includes('/api/spaces/team/trash'));
+  assert.ok(paths.includes('/api/spaces/team/trash?limit=100'));
 });
 
 test('new folders submit the current parent and refresh only after server success', async t => {

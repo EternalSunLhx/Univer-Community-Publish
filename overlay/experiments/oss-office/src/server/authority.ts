@@ -18,6 +18,7 @@ export interface DocumentAccess {
 export interface OfficeAuthority {
   readonly cookieName: string;
   withMutation?<T>(operation: () => Promise<T>): Promise<T>;
+  documentExists?(documentId: string): boolean | Promise<boolean>;
   session(cookie: string): Promise<OfficeUser>;
   access(documentId: string, cookie: string, write?: boolean): Promise<DocumentAccess>;
   spaces(cookie: string): Promise<{ id: string; name: string; fullName: string | null }[]>;

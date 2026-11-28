@@ -28,6 +28,7 @@ import { MANIFEST_FORMAT, type OfficeAuthority } from '../authority.js';
 import { officeKind } from '../../shared/office-model.js';
 import { CatalogNames, validNodeName } from './document-names.js';
 import { MutationGate } from './mutation-gate.js';
+import { CommunityTrashManagement } from './trash-management.js';
 
 /** Only a new, explicitly owned community database may be opened for writes. No legacy upgrade is attempted. */
 export async function openCommunityCatalog(directory: string, now: () => number = Date.now) {
@@ -62,11 +63,15 @@ export async function openCommunityCatalog(directory: string, now: () => number 
   const permissionsRepository = new SqlitePermissionsRepository(database, accessRepository);
   const permissions = mutations.methods(createPermissionsModule({ repository: permissionsRepository, access, now }),
     ['upsertTeamMember', 'removeTeamMember', 'upsertNodeGrant', 'removeNodeGrant', 'updateNodeLinkSharing']);
-  const blobs = createBlobsModule({ repository: new SqliteBlobsRepository(database, accessRepository), access, store: new LocalBlobStore(join(directory, 'manifest-blobs')), now });
-  const trash = mutations.methods(createTrashModule({ repository: new SqliteTrashRepository(database, accessRepository), access, now }),
+  const blobStore = new LocalBlobStore(join(directory, 'manifest-blobs'));
+  const blobs = createBlobsModule({ repository: new SqliteBlobsRepository(database, accessRepository), access, store: blobStore, now });
+  const upstreamTrash = mutations.methods(createTrashModule({ repository: new SqliteTrashRepository(database, accessRepository), access, now }),
     ['trashNode', 'trashNodeOnce', 'restore', 'removePermanently']);
-  return { database, identityRepository, access, spaces, nodes, permissions, blobs, trash, names, mutations,
-    close: async () => { await mutations.close(); await names.close(); database.close(); } };
+  const trashManagement = new CommunityTrashManagement({ database: database.connection, access, trash: upstreamTrash, mutations, blobs: blobStore, now });
+  const trash = { ...upstreamTrash,
+    list: trashManagement.list.bind(trashManagement), removePermanently: trashManagement.removePermanently.bind(trashManagement) };
+  return { database, identityRepository, access, spaces, nodes, permissions, blobs, trash, trashManagement, names, mutations,
+    close: async () => { await trashManagement.close(); await mutations.close(); await names.close(); database.close(); } };
 }
 export type CommunityCatalog = Awaited<ReturnType<typeof openCommunityCatalog>>;
 
@@ -74,6 +79,9 @@ export class LocalOfficeAuthority implements OfficeAuthority {
   constructor(readonly catalog: CommunityCatalog, readonly identity: IdentityModule) {}
   get cookieName() { return this.identity.cookieName; }
   withMutation<T>(operation: () => Promise<T>): Promise<T> { return this.catalog.mutations.run(operation); }
+  documentExists(id: string): boolean {
+    return Boolean(this.catalog.database.connection.prepare('SELECT 1 FROM resources WHERE id = ?').get(identifier(id)));
+  }
 
   async principal(cookie: string | undefined) {
     try {

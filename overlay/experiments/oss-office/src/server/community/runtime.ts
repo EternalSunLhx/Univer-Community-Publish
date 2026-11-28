@@ -9,7 +9,7 @@ import { LocalOfficeAuthority, openCommunityCatalog } from './catalog.js';
 import { createCommunityRoutes } from './routes.js';
 import { WecomSharing } from './wecom-sharing.js';
 
-export async function createCommunityServer(config: ServerConfig, dependencies: AuthTestDependencies & { wecomFetch?: typeof fetch } = {}) {
+export async function createCommunityServer(config: ServerConfig, dependencies: AuthTestDependencies & { wecomFetch?: typeof fetch; trashSweepIntervalMs?: number } = {}) {
   const store = new DocumentStore(config.dataDirectory);
   await store.initialize();
   let catalog: Awaited<ReturnType<typeof openCommunityCatalog>> | undefined;
@@ -26,6 +26,17 @@ export async function createCommunityServer(config: ServerConfig, dependencies: 
       next(error);
     };
     application = await createPocServer(config, { authority, store, apiRouter, errorHandler, onClose: catalog.close });
-    return { ...application, services: { ...application.services, catalog, identity: auth.identity } };
+    await catalog.trashManagement.start(async ids => {
+      for (const id of ids) {
+        // The manager invokes this only after metadata commit and under the catalog gate.
+        if (catalog!.database.connection.prepare('SELECT 1 FROM resources WHERE id = ?').get(id)) continue;
+        await application.services.rooms.evictDocument(id);
+        await application.services.nativeRooms.evictDocument(id);
+        await store.removeDocument(id);
+      }
+    }, dependencies.trashSweepIntervalMs);
+    let closing: Promise<void> | undefined;
+    return { ...application, services: { ...application.services, catalog, identity: auth.identity, trashManagement: catalog.trashManagement },
+      close: () => closing ??= (async () => { try { await catalog!.trashManagement.close(); } finally { await application.close(); } })() };
   } catch (error) { await catalog?.close(); await store.close(); throw error; }
 }

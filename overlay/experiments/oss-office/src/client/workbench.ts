@@ -1,4 +1,5 @@
 import { WorkspaceDialogs } from './workspace-dialogs.js';
+import { TrashBrowser } from './trash-browser.js';
 import { escapeHtml as html, jsonBody, requestJson, roleLabel, WorkspaceError, OFFICE_FORMATS, officeKindFromFilename,
   type DocumentBootstrap, type NodeItem, type NodePage, type OfficeKind, type SpaceItem, type WorkspaceSession } from './workspace-api.js';
 
@@ -16,7 +17,6 @@ export interface WorkbenchOptions {
   mountEditor?: (container: HTMLElement, bootstrap: DocumentBootstrap, changed: (name: string) => void) => EditorHandle | Promise<EditorHandle>;
 }
 interface Route { space?: string; folder?: string; document?: string; view?: 'shared' | 'trash' }
-interface TrashItem { id: string; root: { name: string }; trashedAt: string; nodeCount: number; capabilities: { restore: boolean } }
 const emptySession: WorkspaceSession = { authenticated: false, passwordAuthEnabled: false, gitlabOAuthEnabled: false };
 const symbols = { folder: '▰', sheet: '▦', doc: 'W', slide: 'P', home: '⌂', shared: '♧', trash: '♲' };
 
@@ -52,7 +52,7 @@ export class Workbench {
   private routeVersion = 0;
   private search = '';
   private listingUnavailable = false;
-  private trashItems: TrashItem[] = [];
+  private trashBrowser: TrashBrowser | null = null;
   private disposed = false;
   private readonly refreshTimer: ReturnType<typeof setInterval>;
   private refreshController?: AbortController;
@@ -97,6 +97,7 @@ export class Workbench {
 
   private renderLogin(register = false) {
     this.editor?.dispose(); this.editor = null;
+    this.trashBrowser?.dispose(); this.trashBrowser = null;
     const oauthFailure = new URL(location.href).searchParams.has('oauthError');
     this.root.innerHTML = `<main class="auth-page"><div class="auth-card"><div class="brand-mark large">O</div><h1>OfficeLab</h1><p class="ws-muted">登录后，继续访问你的文件与团队空间。</p>
       ${this.session.passwordAuthEnabled ? `<form data-auth-form><label class="ws-field">用户名<input class="ws-input" name="username" autocomplete="username" required maxlength="40" autofocus></label>${register ? '<label class="ws-field">显示名称<input class="ws-input" name="displayName" autocomplete="name" maxlength="100"></label>' : ''}<label class="ws-field">密码<input class="ws-input" name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" required maxlength="200"></label><p class="ws-error" data-auth-error ${oauthFailure ? '' : 'hidden'}>${oauthFailure ? 'GitLab 登录未完成，请重试；如仍失败，请联系管理员。' : ''}</p><button class="ws-button primary" type="submit">${register ? '创建账户' : '登录'}</button></form>` : `<p class="ws-error" data-auth-error ${oauthFailure ? '' : 'hidden'}>${oauthFailure ? 'GitLab 登录未完成，请重试。' : ''}</p>`}
@@ -172,6 +173,7 @@ export class Workbench {
 
   private async openRoute(route: Route) {
     this.refreshController?.abort(); this.refreshController = undefined;
+    this.trashBrowser?.dispose(); this.trashBrowser = null;
     const generation = ++this.routeVersion;
     this.editor?.dispose(); this.editor = null; this.currentNode = null; this.route = route; this.search = ''; this.listingUnavailable = false;
     this.part('sidebar').classList.remove('mobile-open');
@@ -254,9 +256,17 @@ export class Workbench {
         this.updateNavigation(); this.liveStatus();
         return;
       }
+      if (route.view === 'trash') {
+        const browser = this.trashBrowser;
+        if (!browser) return;
+        const [, spaces] = await Promise.all([browser.refresh(controller.signal), request<{ spaces: SpaceItem[] }>('/api/spaces')]);
+        if (!current() || browser !== this.trashBrowser) return;
+        this.spaces = spaces.spaces; this.renderSpaces(); this.updateNavigation();
+        browser.setOwner(this.spaces.some(space => space.id === route.space && space.role === 'owner'));
+        this.liveStatus(); return;
+      }
       let path: string;
       if (route.view === 'shared') path = '/api/shared';
-      else if (route.view === 'trash') { if (!route.space) return; path = `/api/spaces/${encodeURIComponent(route.space)}/trash`; }
       else {
         if (!route.space) return;
         const query = new URLSearchParams({ spaceId: route.space }); if (route.folder) query.set('parentId', route.folder);
@@ -268,11 +278,6 @@ export class Workbench {
       // A background refresh must not dismiss a menu or a dialog the user is working in.
       if (document.querySelector('dialog[open]') || this.root.querySelector('details[open]')) return;
       if (JSON.stringify(spaces.spaces) !== JSON.stringify(this.spaces)) { this.spaces = spaces.spaces; this.renderSpaces(); this.updateNavigation(); }
-      if (route.view === 'trash') {
-        const items = data.items as unknown as TrashItem[];
-        if (this.listingUnavailable || JSON.stringify(items) !== JSON.stringify(this.trashItems)) { this.trashItems = items; this.renderTrash(); this.listingUnavailable = false; }
-        return;
-      }
       const page: NodePage = route.view === 'shared' ? { items: data.items, breadcrumbs: [], canCreate: false } : data;
       if (!this.listingUnavailable && JSON.stringify(page) === JSON.stringify(this.page)) return;
       this.listingUnavailable = false;
@@ -292,7 +297,8 @@ export class Workbench {
         editor?.blockAccess?.(message);
         if (!route.document) {
           this.page = { items: [], breadcrumbs: [], canCreate: false }; this.listingUnavailable = true;
-          this.part('content').innerHTML = `<div class="empty-state"><h2>当前目录不可访问</h2><p>${html(message)}</p><a class="ws-button" href="/" data-nav>返回我的文件</a></div>`;
+          if (route.view === 'trash' && this.trashBrowser) this.trashBrowser.invalidate(message);
+          else this.part('content').innerHTML = `<div class="empty-state"><h2>当前目录不可访问</h2><p>${html(message)}</p><a class="ws-button" href="/" data-nav>返回我的文件</a></div>`;
         }
         this.root.querySelectorAll<HTMLButtonElement>('[data-action="rename-current"],[data-action="share-current"]').forEach(button => { button.disabled = true; });
         this.liveStatus(message);
@@ -369,13 +375,15 @@ export class Workbench {
     const spaceId = this.route.space ?? this.spaces[0]?.id;
     if (!spaceId) { this.page = { items: [], breadcrumbs: [], canCreate: false }; this.renderBrowser('回收站'); return; }
     this.route.space = spaceId;
-    const data = await this.request<{ items: TrashItem[] }>(`/api/spaces/${encodeURIComponent(spaceId)}/trash`);
-    if (generation !== this.routeVersion) return;
-    this.trashItems = data.items; this.renderTrash();
-  }
-  private renderTrash() {
     this.part('breadcrumbs').textContent = `${this.spaceName(this.route.space)} / 回收站`;
-    this.part('content').innerHTML = `<section class="file-browser"><div class="page-heading"><div><h1>回收站</h1><p class="ws-muted">恢复文件后将回到原来的位置。</p></div></div><div class="file-card">${this.trashItems.length ? this.trashItems.map((item) => `<div class="trash-row"><span>${html(item.root.name)} <small class="ws-muted">${item.nodeCount} 个项目</small></span><span class="ws-muted">${html(date(item.trashedAt))}</span><button class="ws-button" data-action="restore-trash" data-node="${html(item.id)}" ${item.capabilities.restore ? '' : 'disabled'}>恢复</button></div>`).join('') : '<div class="empty-state"><h2>回收站是空的</h2></div>'}</div></section>`;
+    const browser = this.trashBrowser = new TrashBrowser(this.part('content'), spaceId, this.spaceName(spaceId), {
+      fetcher: this.fetcher, owner: this.spaces.some(space => space.id === spaceId && space.role === 'owner'),
+      notify: message => { if (generation === this.routeVersion && !this.disposed) this.notify(message); },
+    });
+    try { await browser.start(); }
+    catch (error) {
+      if (generation === this.routeVersion && !this.disposed) browser.invalidate(error instanceof Error ? error.message : '暂时无法读取回收站，请重试。');
+    }
   }
 
   private async action(action: string, nodeId?: string) {
@@ -416,7 +424,6 @@ export class Workbench {
       } finally { if (this.openingCreate === generation) this.openingCreate = null; }
       return;
     }
-    if (action === 'restore-trash' && nodeId) { await this.request(`/api/trash-batches/${encodeURIComponent(nodeId)}/restore`, { method: 'POST', ...jsonBody({}) }); await this.openRoute(this.route); this.notify('文件已恢复。'); return; }
     const node = action.endsWith('current') ? this.currentNode : this.page.items.find((item) => item.id === nodeId);
     if (!node) return;
     if (action.startsWith('share-')) { await this.dialogs.share(node, this.spaces); return; }
@@ -453,6 +460,7 @@ export class Workbench {
     this.disposed = true; clearInterval(this.refreshTimer); this.refreshController?.abort(); this.refreshController = undefined;
     document.removeEventListener('visibilitychange', this.visibility);
     this.routeVersion++; this.editor?.dispose(); this.editor = null;
+    this.trashBrowser?.dispose(); this.trashBrowser = null;
     this.root.removeEventListener('click', this.onClick); this.root.removeEventListener('input', this.onInput);
     this.root.removeEventListener('change', this.onChange);
     window.removeEventListener('popstate', this.popstate); window.removeEventListener('beforeunload', this.beforeUnload); this.root.replaceChildren();

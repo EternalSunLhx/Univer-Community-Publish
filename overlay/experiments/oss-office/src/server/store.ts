@@ -155,6 +155,23 @@ export class DocumentStore {
     } catch { throw missing(); }
   }
 
+  /** Caller must hold the catalog mutation gate and verify that no resource references this ID. */
+  async removeDocument(id: string): Promise<void> {
+    identifier(id);
+    if (!this.lock) throw new HttpError(503, 'STOPPING', 'The document store is not open.');
+    const root = join(await fs.realpath(this.directory), 'documents');
+    if (await fs.realpath(join(this.directory, 'documents')) !== root) throw new Error('Refusing a redirected document directory.');
+    const target = join(root, id);
+    let entry;
+    try { entry = await fs.lstat(target); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    if (!entry.isDirectory() || entry.isSymbolicLink() || await fs.realpath(target) !== target) {
+      throw new Error('Refusing an unexpected document cleanup target.');
+    }
+    await fs.rm(target, { recursive: true, force: true });
+    await syncDirectory(root);
+  }
+
   async close(): Promise<void> {
     if (!this.lock) return;
     const lock = this.lock;

@@ -57,6 +57,9 @@ export class NativeOfficeRooms {
     try { return await result; } finally { if (this.queues.get(id) === tail) this.queues.delete(id); }
   }
 
+  /** Native documents have no snapshot cache; finish any queued reads before deleting their files. */
+  async evictDocument(id: string): Promise<void> { await this.run(id, async () => {}); }
+
   async authorize(id: string, cookie: string, write = false): Promise<DocumentAccess & { kind: NativeOfficeKind }> {
     const { access, record: saved } = await authorizeDocument(this.store, this.workspace, id, cookie, write);
     if (saved.kind !== 'doc' && saved.kind !== 'slide') throw new HttpError(415, 'DOCUMENT_KIND_MISMATCH', 'Spreadsheets use their existing editor and transport.');

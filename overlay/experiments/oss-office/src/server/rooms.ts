@@ -40,9 +40,13 @@ export class Rooms {
   }
 
   private async run<T>(id: string, operation: (room: Room) => Promise<T>): Promise<T> {
+    return this.enqueue(id, async () => operation(await this.load(id)));
+  }
+
+  private async enqueue<T>(id: string, operation: () => Promise<T>): Promise<T> {
     identifier(id);
     const previous = this.queues.get(id) ?? Promise.resolve();
-    const result = previous.then(async () => operation(await this.load(id)));
+    const result = previous.then(operation);
     const tail = result.then(() => {}, () => {});
     this.queues.set(id, tail);
     try { return await result; }
@@ -50,6 +54,9 @@ export class Rooms {
   }
 
   private async load(id: string): Promise<Room> {
+    if (this.workspace.documentExists && !await this.workspace.documentExists(id)) {
+      throw new HttpError(404, 'NOT_FOUND', 'The document has been permanently deleted.');
+    }
     if ((await this.store.record(id)).kind !== 'sheet') throw new HttpError(415, 'DOCUMENT_KIND_MISMATCH', 'Word documents and presentations use the snapshot API.');
     const cached = this.rooms.get(id);
     if (cached) return cached;
@@ -109,6 +116,23 @@ export class Rooms {
   }
 
   disconnect(peer: Peer): void { this.rooms.get(peer.documentId)?.peers.delete(peer); }
+
+  /** Drain readers and evict cached content while the caller holds the catalog mutation gate. */
+  async evictDocument(id: string): Promise<void> {
+    await this.enqueue(id, async () => {
+      const room = this.rooms.get(id);
+      if (!room) return;
+      for (const peer of room.peers) {
+        try {
+          send(peer, { type: 'error', code: 'NOT_FOUND', message: '文件已被永久删除，当前更改不能保存。' });
+          peer.socket.close(1008, 'The document has been permanently deleted.');
+        } catch { /* One broken peer must not prevent removal of a deleted room. */ }
+      }
+      room.peers.clear();
+      room.document.destroy();
+      this.rooms.delete(id);
+    });
+  }
 
   async message(peer: Peer, value: unknown): Promise<void> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();

@@ -66,6 +66,20 @@ export function createCommunityRoutes(options: {
     const result = await catalog.spaces.list(user.id);
     response.json({ spaces: result.spaces.map((space) => ({ ...space, role: space.accessRole, canCreate: space.capabilities.createAtRoot })) });
   });
+  router.get('/spaces/:id/trash-policy', async (request, response) => {
+    const { user } = await authority.principal(request.headers.cookie);
+    response.json(await catalog.trashManagement.policy(user.id, identifier(request.params.id)));
+  });
+  router.put('/spaces/:id/trash-policy', async (request, response) => {
+    const { user } = await authority.principal(request.headers.cookie);
+    if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)
+      || Object.keys(request.body).length !== 1 || !Object.hasOwn(request.body, 'retentionDays')) throw invalid();
+    response.json(await catalog.trashManagement.setPolicy(user.id, identifier(request.params.id), request.body.retentionDays));
+  });
+  router.delete('/spaces/:id/trash', async (request, response) => {
+    const { user } = await authority.principal(request.headers.cookie);
+    response.json(await catalog.trashManagement.empty(user.id, identifier(request.params.id)));
+  });
   router.get('/nodes', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);
     const spaceId = identifier(request.query.spaceId);
