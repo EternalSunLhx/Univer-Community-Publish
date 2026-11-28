@@ -74,6 +74,8 @@ export class TrashBrowser {
   }
   invalidate(message: string) {
     if (this.disposed) return;
+    // A parallel access check can fail before this view's older list request completes.
+    this.generation++; this.refreshController?.abort(); this.refreshController = undefined; this.loading = false;
     this.unavailable = true;
     this.items = []; this.nextCursor = null; this.policy = undefined; this.policyMessage = '当前空间不可访问，请返回文件列表或重试。';
     this.renderPolicy(); this.renderRows(); this.error(new Error(message));

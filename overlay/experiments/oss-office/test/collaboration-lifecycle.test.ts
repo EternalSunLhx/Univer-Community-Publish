@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -242,16 +242,27 @@ test('permanently deleted Word/PPT IDs cannot be resurrected by an acknowledged 
     const file = await f.create(kind); await f.grant(file.nodeId, 'editor');
     const initial = await f.content(file), body = { baseVersion: initial.version, operationId: randomUUID(), model: changed(initial.model, 'Last legitimate write') };
     await f.json(`${f.endpoint(file)}/content`, f.editor, 'PUT', body);
-    const before = await f.bytes(file), image = await f.image(file), batch = await f.trash(file.nodeId);
+    const acknowledged = await f.content(file);
+    assert.deepEqual(acknowledged.model, body.model, 'The legitimate operation must be durable before it is replayed.');
+    const image = await f.image(file), batch = await f.trash(file.nodeId);
+    const directory = join(f.directory, 'documents', file.id);
+    const assertAbsent = () => assert.rejects(stat(directory), { code: 'ENOENT' }, 'The old document directory must remain physically absent.');
     assert.equal((await f.request(`/api/trash-batches/${batch.id}`, f.owner, { method: 'DELETE' })).status, 204);
-    await f.json(`${f.endpoint(file)}/content`, f.editor, 'PUT', body, 403);
+    await assertAbsent();
+    for (const account of [f.owner, f.editor]) await f.json(`${f.endpoint(file)}/content`, account, 'PUT', body, 403);
     for (const path of [f.endpoint(file), `${f.endpoint(file)}/content`, `${f.endpoint(file)}/export`, image.url]) {
       assert.equal((await f.request(path, f.owner)).status, 403);
     }
-    assert.deepEqual(await f.bytes(file), before);
-    const replacement = await f.create(kind); assert.equal(replacement.title, file.title); assert.notEqual(replacement.id, file.id);
+    await assertAbsent();
+    const replacement = await f.create(kind); assert.equal(replacement.title, file.title); assert.notEqual(replacement.id, file.id); assert.notEqual(replacement.nodeId, file.nodeId);
     assert.equal((await f.request(f.endpoint(file), f.owner)).status, 403);
-    assert.equal((await f.content(replacement)).revision, 0);
+    const fresh = await f.content(replacement);
+    assert.equal(fresh.revision, 0); assert.equal(JSON.stringify(fresh.model).includes('Last legitimate write'), false);
+    assert.equal((await f.request(f.endpoint(replacement), f.editor)).status, 403, 'Old grants must not transfer to a same-name replacement.');
+    for (const account of [f.owner, f.editor]) await f.json(`${f.endpoint(file)}/content`, account, 'PUT', body, 403);
+    assert.deepEqual(await f.content(replacement), fresh, 'Replaying an old ID must not change its same-name replacement.');
+    await assertAbsent();
     assert.equal(f.app.services.catalog.database.connection.prepare('SELECT id FROM nodes WHERE id=?').get(file.nodeId), undefined);
+    assert.equal(f.app.services.catalog.database.connection.prepare('SELECT id FROM resources WHERE id=?').get(file.id), undefined);
   }
 });

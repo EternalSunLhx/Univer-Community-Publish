@@ -53,9 +53,17 @@ async function fixture(t: TestContext) {
   const remove = (id: string, account = owner) => request(`/api/trash-batches/${id}`, account, { method: 'DELETE' });
   const empty = (id = spaceId, account = owner, expected = 200) => json<{ removed: number; blocked: number }>(`/api/spaces/${id}/trash`, account, 'DELETE', undefined, expected);
   const age = (batchId: string, days: number) => app.services.catalog.database.connection.prepare('UPDATE trash_batches SET created_at = ? WHERE id = ?').run(clock - days * DAY, batchId);
+  async function reserveUpload(parentId: string, expired: boolean) {
+    const actor = await app.services.identity.requireInteractiveSession(owner.cookie);
+    const reserved = await app.services.catalog.blobs.createUpload(actor, randomUUID(), { spaceId, parentNodeId: parentId,
+      name: 'interrupted upload', originalFilename: 'interrupted.json', byteSize: 2, declaredMediaType: 'application/json' });
+    const id = reserved.body.upload.id;
+    app.services.catalog.database.connection.prepare('UPDATE blob_upload_sessions SET expires_at = ? WHERE id = ?').run(clock + (expired ? -1 : DAY), id);
+    return id;
+  }
   async function reopen() { await app.close(); app = await createCommunityServer(config, { now: () => clock, trashSweepIntervalMs: 0 }); await listen(); }
   return { directory, config, get app() { return app; }, get db() { return app.services.catalog.database.connection; }, owner, spaceId,
-    request, json, register, policy, setPolicy, create, trash, list, remove, empty, age, reopen, get now() { return clock; }, advance(ms: number) { clock += ms; } };
+    request, json, register, policy, setPolicy, create, trash, list, remove, empty, age, reserveUpload, reopen, get now() { return clock; }, advance(ms: number) { clock += ms; } };
 }
 
 test('existing and new spaces start with cleanup disabled and expose a 30-day enable default without inserting policy rows', async t => {
@@ -239,3 +247,33 @@ test('a stale manifest-deletion job cannot remove an object still referenced by 
   const batch = await f.trash(document.nodeId!); await f.app.services.trashManagement.runMaintenance(); assert.deepEqual(await readFile(path), bytes);
   assert.equal((await f.remove(batch.id)).status, 204); await assert.rejects(readFile(path), { code: 'ENOENT' });
 });
+
+for (const action of ['single', 'empty', 'automatic'] as const) {
+  test(`${action}: an expired interrupted upload is expired before folder cleanup instead of blocking forever`, async t => {
+    const f = await fixture(t), folder = await f.create('interrupted parent', 'folder'), child = await f.create('saved child', 'doc', folder.id);
+    const upload = await f.reserveUpload(folder.id, true), batch = await f.trash(folder.id); f.age(batch.id, 40);
+    if (action === 'single') assert.equal((await f.remove(batch.id)).status, 204);
+    else if (action === 'empty') assert.deepEqual(await f.empty(), { removed: 1, blocked: 0 });
+    else { await f.setPolicy(30); assert.deepEqual(await f.app.services.trashManagement.runMaintenance(), { removed: 1, blocked: 0 }); }
+    assert.equal(f.db.prepare('SELECT 1 FROM nodes WHERE id = ?').get(folder.id), undefined);
+    assert.equal(f.db.prepare('SELECT 1 FROM resources WHERE id = ?').get(child.id), undefined);
+    assert.deepEqual(f.db.prepare('SELECT state, target_parent_node_id, last_error_code FROM blob_upload_sessions WHERE id = ?').get(upload),
+      Object.assign(Object.create(null), { state: 'expired', target_parent_node_id: null, last_error_code: 'UPLOAD_EXPIRED' }));
+    const operation = f.db.prepare('SELECT state, last_error_code FROM operations WHERE id = (SELECT operation_id FROM blob_upload_sessions WHERE id = ?)').get(upload);
+    assert.equal(operation?.state, 'failed'); assert.equal(operation?.last_error_code, 'UPLOAD_EXPIRED');
+  });
+
+  test(`${action}: an unexpired upload still blocks deleting its parent and preserves all content`, async t => {
+    const f = await fixture(t), folder = await f.create('active parent', 'folder'), child = await f.create('saved child', 'doc', folder.id);
+    const upload = await f.reserveUpload(folder.id, false), batch = await f.trash(folder.id); f.age(batch.id, 40);
+    if (action === 'single') {
+      const response = await f.remove(batch.id); assert.equal(response.status, 409);
+      assert.equal((await response.json() as { error: { code: string } }).error.code, 'ACTIVE_UPLOAD_REFERENCE');
+    } else if (action === 'empty') assert.deepEqual(await f.empty(), { removed: 0, blocked: 1 });
+    else { await f.setPolicy(30); assert.deepEqual(await f.app.services.trashManagement.runMaintenance(), { removed: 0, blocked: 1 }); }
+    assert.ok(f.db.prepare('SELECT 1 FROM nodes WHERE id = ?').get(folder.id));
+    assert.ok(f.db.prepare('SELECT 1 FROM resources WHERE id = ?').get(child.id));
+    assert.equal(f.db.prepare('SELECT state FROM blob_upload_sessions WHERE id = ?').get(upload)?.state, 'waiting_for_upload');
+    assert.equal((await f.list()).items.length, 1);
+  });
+}

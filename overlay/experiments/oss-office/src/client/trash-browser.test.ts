@@ -186,3 +186,29 @@ test('Workbench revalidates the trash view every three seconds and clears owners
   assert.equal(root.querySelector('[data-trash-action="empty"]'), null); assert.equal(root.querySelector('[data-trash-action="delete"]'), null);
   assert.equal(calls.filter(path => path === '/api/spaces/team/trash?limit=100').length, 2);
 });
+
+test('an older trash success cannot undo a parallel access denial, and a later authorized refresh recovers', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { root, cleanup } = browser(t, '/?space=team&view=trash');
+  let denied = false, deferList = false, release!: (response: Response) => void;
+  const fetcher = (async (input) => {
+    const path = String(input);
+    if (path === '/api/session') return json({ authenticated: true, user: { id: 'a', username: 'a', displayName: 'A' } });
+    if (path === '/api/spaces') return denied ? json({}, 403)
+      : json({ spaces: [{ id: 'team', name: '团队', type: 'team', role: 'owner', canCreate: true }] });
+    if (path.endsWith('trash-policy')) return json({ retentionDays: 0, canManage: true, defaultRetentionDays: 30 });
+    if (deferList) return new Promise<Response>(resolve => { release = resolve; });
+    return json({ items: [item('authorized')], nextCursor: null });
+  }) as typeof fetch;
+  const workbench = new Workbench(root, { fetcher }); cleanup(() => workbench.dispose()); await workbench.start();
+  assert.ok(root.querySelector('[data-trash-action="empty"]'));
+  denied = true; deferList = true; t.mock.timers.tick(3000); await settle();
+  assert.equal(root.querySelector('.trash-row'), null); assert.equal(root.querySelector('[data-trash-action="empty"]'), null);
+  assert.match(root.querySelector('[data-trash-part="error"]')!.textContent!, /权限/u);
+  release(json({ items: [item('late-success')], nextCursor: null })); await settle();
+  assert.equal(root.querySelector('.trash-row'), null); assert.equal(root.querySelector('[data-trash-action="delete"]'), null);
+  assert.equal(root.querySelector('[data-trash-action="empty"]'), null); assert.match(root.textContent!, /当前空间不可访问/u);
+  assert.equal(root.querySelector<HTMLElement>('[data-trash-part="error"]')!.hidden, false);
+  denied = false; deferList = false; t.mock.timers.tick(3000); await settle();
+  assert.match(root.querySelector('.trash-row')!.textContent!, /authorized/u); assert.ok(root.querySelector('[data-trash-action="empty"]'));
+});

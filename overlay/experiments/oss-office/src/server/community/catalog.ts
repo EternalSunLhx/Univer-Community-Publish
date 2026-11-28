@@ -64,10 +64,12 @@ export async function openCommunityCatalog(directory: string, now: () => number 
   const permissions = mutations.methods(createPermissionsModule({ repository: permissionsRepository, access, now }),
     ['upsertTeamMember', 'removeTeamMember', 'upsertNodeGrant', 'removeNodeGrant', 'updateNodeLinkSharing']);
   const blobStore = new LocalBlobStore(join(directory, 'manifest-blobs'));
-  const blobs = createBlobsModule({ repository: new SqliteBlobsRepository(database, accessRepository), access, store: blobStore, now });
+  const blobRepository = new SqliteBlobsRepository(database, accessRepository);
+  const blobs = createBlobsModule({ repository: blobRepository, access, store: blobStore, now });
   const upstreamTrash = mutations.methods(createTrashModule({ repository: new SqliteTrashRepository(database, accessRepository), access, now }),
     ['trashNode', 'trashNodeOnce', 'restore', 'removePermanently']);
-  const trashManagement = new CommunityTrashManagement({ database: database.connection, access, trash: upstreamTrash, mutations, blobs: blobStore, now });
+  const trashManagement = new CommunityTrashManagement({ database: database.connection, access, trash: upstreamTrash, mutations, blobs: blobStore, now,
+    expireUploads: (at, limit) => blobRepository.expireDue(at, limit) });
   const trash = { ...upstreamTrash,
     list: trashManagement.list.bind(trashManagement), removePermanently: trashManagement.removePermanently.bind(trashManagement) };
   return { database, identityRepository, access, spaces, nodes, permissions, blobs, trash, trashManagement, names, mutations,

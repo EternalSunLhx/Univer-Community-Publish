@@ -29,6 +29,7 @@ Word/PPT 采用整份文档的版本校验保存。保存期间继续输入会�
 | --- | --- |
 | 账号 | 本地账号注册/密码登录、GitLab OAuth、已有账号显式绑定 GitLab |
 | 文件工作台 | 文件夹、个人/团队空间、重命名、回收站与恢复、只读/编辑分享权限 |
+| 回收站管理 | 空间所有者可单项永久删除、清空当前空间及设置保留天数；自动清理初始关闭，启用时建议 30 天 |
 | 表格编辑 | 多工作表、文字/数字/公式、常见格式、行列操作、合并、冻结和隐藏 |
 | 开源功能预设 | 条件格式、筛选、排序、数据验证、超链接、查找替换、备注、表格、讨论批注 |
 | Word 编辑 | 文字、常见字体格式、段落、列表、普通表格和行内图片；DOCX 导入/导出 |
@@ -46,6 +47,7 @@ Word/PPT 采用整份文档的版本校验保存。保存期间继续输入会�
 - [群晖部署：目录、完整 YAML、镜像导入、启动与排错](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/群晖部署)
 - [GitLab 登录配置与已有账户绑定](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/GitLab登录配置)
 - [企业微信分享配置](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/企业微信分享配置)
+- [回收站管理：永久删除、清空与自动清理](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/回收站管理)
 - [升级、完整备份与回退](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/升级与备份)
 
 代码仓库继续提供 [Compose 模板](deploy/compose.yaml)、[发布与兼容策略](docs/releases.md)及[应用结构与本地构建](overlay/experiments/oss-office/README.md)。

@@ -20,7 +20,7 @@ export class CommunityTrashManagement {
   private collectDocuments?: (ids: readonly string[]) => Promise<void>;
 
   constructor(private readonly options: { database: DatabaseSync; access: AccessResolver; trash: TrashModule;
-    mutations: MutationGate; blobs: BlobStore; now: () => number }) {
+    mutations: MutationGate; blobs: BlobStore; now: () => number; expireUploads: (at: number, limit: number) => Promise<number> }) {
     options.database.exec(`CREATE TABLE IF NOT EXISTS community_trash_policies (
       space_id TEXT PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
       retention_days INTEGER NOT NULL CHECK (retention_days BETWEEN 0 AND 3650),
@@ -97,7 +97,10 @@ export class CommunityTrashManagement {
 
   async removePermanently(userId: string, batchId: string): Promise<void> {
     return this.options.mutations.run(async () => {
-      await this.remove(userId, this.batch(batchId));
+      const batch = this.batch(batchId);
+      await this.space(userId, batch.space_id, true);
+      await this.expireUploads();
+      await this.remove(userId, batch);
       await this.cleanup().catch(() => this.reportCleanupFailure());
     });
   }
@@ -128,6 +131,8 @@ export class CommunityTrashManagement {
 
   async empty(userId: string, spaceId: string): Promise<TrashSweepResult> {
     return this.options.mutations.run(async () => {
+      await this.space(userId, spaceId, true);
+      await this.expireUploads();
       const result = await this.removeBatches(userId, spaceId);
       await this.cleanup().catch(() => this.reportCleanupFailure());
       return result;
@@ -170,12 +175,20 @@ export class CommunityTrashManagement {
 
   private reportCleanupFailure() { console.warn('Trash cleanup did not finish; pending cleanup will be retried.'); }
 
+  private async expireUploads(): Promise<void> {
+    // Reuse the product's atomic session/operation expiry and abandonment journal. Do not
+    // run its full maintenance: this manager must retain its own reference-checked deletion.
+    const at = this.options.now(), limit = 200;
+    while (await this.options.expireUploads(at, limit) >= limit) { /* Drain beyond one page. */ }
+  }
+
   runMaintenance(): Promise<TrashSweepResult> {
     if (this.closed) return Promise.resolve({ removed: 0, blocked: 0 });
     if (this.running) return this.running;
     this.running = this.options.mutations.run(async () => {
       const result = { removed: 0, blocked: 0 };
       let failed = false;
+      try { await this.expireUploads(); } catch { failed = true; }
       const policies = this.options.database.prepare(`SELECT policy.space_id, policy.retention_days, space.owner_user_id
         FROM community_trash_policies AS policy JOIN spaces AS space ON space.id = policy.space_id WHERE policy.retention_days > 0`).all() as { space_id: string; retention_days: number; owner_user_id: string }[];
       for (const policy of policies) {
