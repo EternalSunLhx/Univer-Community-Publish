@@ -43,6 +43,8 @@ bash ci/build-image.sh ../univer-community-source ../univer-community-source/sou
 
 输出目录必须为空。该入口依次解析锁文件、使用冻结锁文件安装依赖、执行 `pnpm typecheck`、`pnpm test`、`pnpm build`，审计依赖并验证最终镜像。构建需要 Linux x64 与可用 Docker。
 
+验证通过后离线附件名为 `univer-community-vX.Y.Z-linux-amd64.tar`，不含构建序号；镜像内部仍使用唯一标签 `workspace-vX.Y.Z-build.N`。不同依赖组合可在不同 Release 中提供同名 tar，必须根据该次清单、内部标签和校验和区分，不能仅凭文件名判断版本。
+
 开发时在物化后的 `experiments/oss-office` 中工作，不修改临时检出的官方上游；改动应回到本仓库 overlay 或显式补丁。已安装与该次计划匹配的锁定依赖后，可运行：
 
 ```sh
