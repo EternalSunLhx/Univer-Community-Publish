@@ -47,16 +47,16 @@ sudo chown 1026:100 /volume1/docker/univer-community/data
 sudo chmod 700 /volume1/docker/univer-community/data
 ```
 
-### 2. 下载同一个 Release 的附件
+### 2. 下载镜像包并记录 Release 信息
 
-下载离线 `.tar`、`compose.yaml`、`SHA256SUMS` 和 `release-manifest.json`。离线包文件名采用：
+Release 手动上传的附件只有两个：离线 `.tar` 镜像包和 `SHA256SUMS` 校验文件；大标题显示为 `workspace-vX.Y.Z`。从同一个 Release 下载这两个文件，放在同一目录。`SHA256SUMS` 只包含该镜像包的一行 SHA-256 校验记录；完整镜像标签、镜像摘要、组件版本和验证结果直接列在 Release 正文。离线包文件名采用：
 
 ```text
 univer-community-vX.Y.Z-linux-amd64.tar
 # 例如：univer-community-v0.7.1-linux-amd64.tar
 ```
 
-**tar 文件名没有构建序号。** 同一个 Workspace 版本的依赖更新，可能在不同 Release 中提供同名附件；请把同一 Release 的镜像包、清单与校验文件放在一起，不要混用。校验文件中的 SHA-256 决定下载字节是否一致。
+**tar 文件名和 Release 大标题都没有构建序号。** 同一个 Workspace 版本的依赖更新，可能在不同 Release 中提供同名附件；镜像包和 `SHA256SUMS` 必须来自同一个 Release。请保存该次页面地址和正文中的完整镜像标签，校验通过后再导入。详细日志保留在对应 Actions 运行的工件中。
 
 ### 3. 在 Container Manager 导入 tar
 
@@ -68,16 +68,16 @@ univer-community-vX.Y.Z-linux-amd64.tar
 ghcr.io/eternalsunlhx/univer-community:workspace-vX.Y.Z-build.N
 ```
 
-Docker 内部标签仍保留唯一构建号，用来区分同一个 Workspace 版本的不同依赖组合；文件名简化不会改变内部标签。完整标签、组件版本和镜像摘要记录在 Release 清单中。目前只发布固定标签，没有浮动 `latest`。
+Docker 内部标签仍保留唯一构建号，用来区分同一个 Workspace 版本的不同依赖组合；标题和文件名简化不会改变内部标签。请从 Release 正文或导入后的镜像列表取得真实标签，不要把大标题 `workspace-vX.Y.Z` 当作镜像标签。目前只发布固定标签，没有浮动 `latest`。
 
 ### 4. 填写 YAML
 
-优先使用该 Release 附件中的 `compose.yaml`，其中镜像标签已对应那次构建。以下是与[仓库模板](deploy/compose.yaml)一致的完整示例，可保存为 `/volume1/docker/univer-community/compose.yaml`：
+从以下完整示例或[仓库模板](deploy/compose.yaml)复制 YAML，保存为 `/volume1/docker/univer-community/compose.yaml`，再填入所选 Release 的真实镜像标签和实际环境值：
 
 ```yaml
 services:
   office-univer:
-    # 【必改】从所选 Release 复制完整镜像标签；附件版 Compose 已填写。
+    # 【必改】从 Release 正文或导入镜像列表取得真实标签，仍含 build.N。
     image: ghcr.io/eternalsunlhx/univer-community:REPLACE_WITH_RELEASE_TAG
     container_name: office-univer
     platform: linux/amd64
@@ -136,8 +136,8 @@ SSH 等价流程如下，文件名按实际下载版本替换：
 
 ```sh
 cd /volume1/docker/univer-community
-sha256sum univer-community-v0.7.1-linux-amd64.tar
-# 将结果与同一 Release 的 SHA256SUMS 对照，再导入。
+sha256sum -c SHA256SUMS
+# 确认镜像包显示 OK 后，再导入。
 sudo docker image load -i univer-community-v0.7.1-linux-amd64.tar
 sudo docker compose -f compose.yaml config --quiet
 sudo docker compose -f compose.yaml up -d --pull never

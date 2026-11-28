@@ -88,7 +88,7 @@ class PublishTests(unittest.TestCase):
                 'version': version, 'summary': spec['id'] + ' release fixes'}
         upstream = self.components['workspace']['identity']
         tag = common.publication_tag(upstream, 5)
-        archive = self.directory / f'univer-community-{tag}-linux-amd64.tar'
+        archive = self.directory / f'univer-community-{upstream["tag"]}-linux-amd64.tar'
         archive.write_bytes(b'fixture verified archive\n' * 100)
         (self.directory / 'pnpm-lock.yaml').write_text('lockfileVersion: 9.0\n', encoding='utf-8')
         self.result = {'schema_version': 1, 'repository': self.config['repository'], 'upstream': copy.deepcopy(upstream),
@@ -211,6 +211,8 @@ class PublishTests(unittest.TestCase):
         reservations = [call for call in api.calls if call[0] == 'POST']
         self.assertEqual(len(reservations), 1)
         self.assertTrue(reservations[0][2]['draft'])
+        self.assertEqual(reservations[0][2]['name'], 'workspace-v0.7.1')
+        self.assertEqual(reservations[0][2]['tag_name'], self.result['release_tag'])
         self.assertEqual(reservations[0][2]['body'], self.pending_body())
         self.assertLess(api.calls.index(reservations[0]), next(index for index, call in enumerate(api.calls) if call[0] == 'DOCKER_LOAD'))
 
@@ -277,6 +279,8 @@ class PublishTests(unittest.TestCase):
     def test_reversed_build_completion_publishes_older_build_without_replacing_latest(self):
         (self.repo/'deploy').mkdir()
         (self.repo/'deploy/compose.yaml').write_text('image: fixture:REPLACE_WITH_RELEASE_TAG\n', encoding='utf-8')
+        for name in ('extra.log', 'extra.json', 'extra.yaml', 'extra.txt', 'SHA256SUMS', 'unverified-linux-amd64.tar'):
+            (self.directory/name).write_text('Actions-only verification fixture\n', encoding='utf-8')
         outer = self
         class PublishingApi(DraftApi):
             def request(inner, method, path, data=None):
@@ -303,11 +307,49 @@ class PublishTests(unittest.TestCase):
             if args[:2] in (('docker', 'load'), ('docker', 'login'), ('docker', 'push')): return ''
             raise AssertionError('Unexpected publication command')
         with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=local_run), \
-                patch.object(publish, 'upload_asset'), patch.object(publish, 'components_snapshot', return_value=self.components):
+                patch.object(publish, 'upload_asset') as upload, patch.object(publish, 'components_snapshot', return_value=self.components):
             publish.publish(self.repo, self.directory, api)
+        archive = self.directory/self.result['archive_filename']
+        checksums = self.directory/'SHA256SUMS'
+        self.assertEqual(upload.call_count, 2)
+        self.assertCountEqual([item.args for item in upload.call_args_list],
+                              [(api, self.config['repository'], 22, archive),
+                               (api, self.config['repository'], 22, checksums)])
+        self.assertEqual(checksums.read_text(encoding='utf-8'), self.result['archive_sha256'] + '  ' + archive.name + '\n')
+        reservations = [data for method, _, data in api.calls if method == 'POST']
+        self.assertEqual(len(reservations), 1)
+        self.assertEqual(reservations[0]['name'], 'workspace-v0.7.1')
+        self.assertEqual(reservations[0]['tag_name'], 'workspace-v0.7.1-build.5')
         updates = [data for method, _, data in api.calls if method == 'PATCH']
         self.assertEqual(len(updates), 1); self.assertEqual(updates[0]['make_latest'], 'false')
-        self.assertEqual(common.parse_receipt(updates[0]['body'])['run_number'], 5)
+        self.assertEqual(updates[0]['name'], 'workspace-v0.7.1')
+        receipt = common.parse_receipt(updates[0]['body'])
+        self.assertEqual(receipt['run_number'], 5)
+        self.assertEqual(receipt['release_tag'], 'workspace-v0.7.1-build.5')
+        self.assertEqual(receipt['image_tag'], 'workspace-v0.7.1-build.5')
+
+    def test_completed_build_dedup_uses_immutable_tag_and_receipt_despite_clean_release_name(self):
+        tag = self.result['release_tag']
+        complete = self.complete()
+        record = {'id': 22, 'tag_name': tag, 'name': 'workspace-v0.7.1', 'draft': False, 'prerelease': False,
+                  'html_url': f'https://github.com/{self.config["repository"]}/releases/tag/{tag}',
+                  'body': common.RECEIPT_PREFIX + json.dumps(complete) + ' -->'}
+        calls = []
+
+        class CompletedApi:
+            def request(inner, method, path, data=None):
+                calls.append((method, path, data))
+                self.assertEqual(method, 'GET', 'An already published immutable build must not be modified')
+                self.assertEqual(path, f'/repos/{self.config["repository"]}/releases/tags/{tag}')
+                return 200, record
+
+        with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=self.readonly_run), \
+                patch.object(publish, 'upload_asset') as upload:
+            publish.publish(self.repo, self.directory, CompletedApi())
+        upload.assert_not_called()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(record['tag_name'], 'workspace-v0.7.1-build.5')
+        self.assertEqual(common.parse_receipt(record['body'])['image_tag'], 'workspace-v0.7.1-build.5')
 
     def test_draft_for_other_bytes_or_run_is_rejected_without_docker_or_release_writes(self):
         for field, value in [('archive_sha256', 'f' * 64), ('image_id', 'sha256:' + 'f' * 64),
@@ -358,6 +400,14 @@ class PublishTests(unittest.TestCase):
         human = publish.release_notes(current, self.complete(), self.config).split(common.RECEIPT_PREFIX)[0]
         self.assertIn('维护重打包', human)
         self.assertNotIn('v1.6.2 → v1.6.2', human)
+
+    def test_notes_link_to_readme_and_actions_without_promising_removed_release_attachments(self):
+        human = publish.release_notes(self.complete(), None, self.config).split(common.RECEIPT_PREFIX)[0]
+        self.assertNotIn('附件 `compose.yaml`', human)
+        self.assertNotIn('随附件提供', human)
+        self.assertRegex(human, r'https://github\.com/' + self.config['repository'] + r'(?:#readme|/blob/(?:main|[0-9a-f]{40})/README\.md)')
+        self.assertIn(f'https://github.com/{self.config["repository"]}/actions/runs/501', human)
+        self.assertIn(self.result['archive_sha256'], human)
 
     def test_notes_escape_component_summary_table_separators_and_comment_openers(self):
         current = self.complete()

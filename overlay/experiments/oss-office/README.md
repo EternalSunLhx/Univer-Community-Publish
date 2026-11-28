@@ -43,7 +43,7 @@ bash ci/build-image.sh ../univer-community-source ../univer-community-source/sou
 
 输出目录必须为空。该入口依次解析锁文件、使用冻结锁文件安装依赖、执行 `pnpm typecheck`、`pnpm test`、`pnpm build`，审计依赖并验证最终镜像。构建需要 Linux x64 与可用 Docker。
 
-验证通过后离线附件名为 `univer-community-vX.Y.Z-linux-amd64.tar`，不含构建序号；镜像内部仍使用唯一标签 `workspace-vX.Y.Z-build.N`。不同依赖组合可在不同 Release 中提供同名 tar，必须根据该次清单、内部标签和校验和区分，不能仅凭文件名判断版本。
+验证通过后，Release 大标题显示 `workspace-vX.Y.Z`，手动上传的附件只有 `univer-community-vX.Y.Z-linux-amd64.tar` 与 `SHA256SUMS` 两个，校验文件只包含该镜像包的一行 SHA-256。tar 文件名不变，镜像内部仍使用唯一标签 `workspace-vX.Y.Z-build.N`。从同一个 Release 下载两个附件，并运行 `sha256sum -c SHA256SUMS` 校验。完整镜像标签、组件版本和验证结果直接列在 Release 正文，详细日志在对应 Actions 工件中。不同依赖组合可提供同名 tar，不能仅凭标题或文件名判断构建身份。部署 YAML 从[主 README](../../../README.md#4-填写-yaml)或[仓库模板](../../../deploy/compose.yaml)复制，再填写真实镜像标签。
 
 开发时在物化后的 `experiments/oss-office` 中工作，不修改临时检出的官方上游；改动应回到本仓库 overlay 或显式补丁。已安装与该次计划匹配的锁定依赖后，可运行：
 

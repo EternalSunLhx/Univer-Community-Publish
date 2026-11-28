@@ -119,9 +119,9 @@ def release_notes(result, previous, config):
               '- 开源编辑器、Yjs 协同、ExcelJS/XLSX 转换、单元格图片及 GitLab 登录；Workspace 账号、空间和权限服务。',
               '- 兼容补丁包含选定服务代码的前移植与 SQLite schema V37；不加载商业 SDK。后续官方版本需补丁、类型检查、测试、构建和容器实测全部通过。',
               '- 本次通过：类型检查、应用测试、生产构建、依赖边界审计，以及真实容器的健康检查、注册登录、文档创建和 XLSX 导出。',
-              '- 维护提交：[' + result['maintenance_sha'][:12] + '](https://github.com/' + config['repository'] + '/commit/' + result['maintenance_sha'] + ')；详细来源、精确依赖、验证日志和校验值随附件提供。', '',
+              '- 维护提交：[' + result['maintenance_sha'][:12] + '](https://github.com/' + config['repository'] + '/commit/' + result['maintenance_sha'] + ')；来源与组件清单记录在本页，验证日志见[构建记录](https://github.com/' + config['repository'] + '/actions/runs/' + str(result['run_id']) + ')。', '',
               '### 部署', '',
-              '`docker load -i ' + result['archive_filename'] + '`，然后按附件 `compose.yaml` 填写访问地址和 GitLab 应用信息。',
+              '下载本页镜像与 `SHA256SUMS`，执行 `sha256sum -c SHA256SUMS` 和 `docker load -i ' + result['archive_filename'] + '`；再按 [README 的 YAML 示例和群晖部署流程](https://github.com/' + config['repository'] + '#readme) 填写访问地址和 GitLab 应用信息。',
               '镜像：`' + result['image'] + ':' + result['image_tag'] + '`',
               '镜像摘要：`' + result['image_digest'] + '`；离线包 SHA256：`' + result['archive_sha256'] + '`。', '',
               RECEIPT_PREFIX + json.dumps(result, separators=(',', ':'), ensure_ascii=True) + ' -->']
@@ -228,6 +228,7 @@ def publish(repo, directory, api):
     archive = verify_result(repo, directory, result)
     verify_sources(api, result['components'])
     target = config['repository']; tag = result['release_tag']
+    display_name = 'workspace-' + result['upstream']['tag']
     seal = {'archive_sha256': result['archive_sha256'], 'maintenance_sha': result['maintenance_sha'],
             'fingerprint': result['fingerprint'], 'image_id': result['image_id'], 'run_id': result['run_id']}
     pending = PENDING_PREFIX + json.dumps(seal, sort_keys=True, separators=(',', ':')) + ' -->'
@@ -253,7 +254,7 @@ def publish(repo, directory, api):
     # rerun may resume these bytes, but may never replace them with another image.
     if existing is None:
         code, existing = api.request('POST', f'/repos/{target}/releases', {'tag_name': tag,
-            'target_commitish': checked_sha(result['maintenance_sha']), 'name': tag, 'draft': True,
+            'target_commitish': checked_sha(result['maintenance_sha']), 'name': display_name, 'draft': True,
             'prerelease': False, 'body': pending})
         if code != 201 or not isinstance(existing, dict):
             raise RuntimeError('Could not reserve the draft publication (HTTP ' + str(code) + ')')
@@ -274,21 +275,19 @@ def publish(repo, directory, api):
     notes = release_notes(result, previous_receipt(api, target, tag), config)
     (directory / 'release-manifest.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     (directory / 'release-notes.md').write_text(notes, encoding='utf-8')
-    compose = (repo / 'deploy/compose.yaml').read_text(encoding='utf-8').replace('REPLACE_WITH_RELEASE_TAG', result['image_tag'])
-    (directory / 'compose.yaml').write_text(compose, encoding='utf-8')
-    assets = [file for file in sorted(directory.iterdir()) if file.is_file() and file.suffix in ('.tar', '.json', '.yaml', '.log', '.md', '.txt') and file.name != 'SHA256SUMS']
-    checksums = directory / 'SHA256SUMS'
-    checksums.write_text(''.join(sha256(path) + '  ' + path.name + '\n' for path in assets), encoding='utf-8')
-    assets.append(checksums)
     release_id = existing['id']
-    for path in assets:
-        upload_asset(api, target, release_id, path)
+    # Public downloads contain the deployable image and its one-entry checksum.
+    # Verification evidence stays in Actions and immutable identities in the receipt.
+    checksums = directory / 'SHA256SUMS'
+    checksums.write_text(result['archive_sha256'] + '  ' + archive.name + '\n', encoding='utf-8')
+    upload_asset(api, target, release_id, archive)
+    upload_asset(api, target, release_id, checksums)
     main = require_json(api, f'/repos/{target}/git/ref/heads/main')
     latest = (main.get('object', {}).get('sha') == result['maintenance_sha']
               and components_fingerprint(components_snapshot(api, config)) == result['fingerprint']
               and allows_latest(api, target, result))
     code, release = api.request('PATCH', f'/repos/{target}/releases/{release_id}',
-        {'draft': False, 'prerelease': False, 'body': notes, 'make_latest': 'true' if latest else 'false'})
+        {'name': display_name, 'draft': False, 'prerelease': False, 'body': notes, 'make_latest': 'true' if latest else 'false'})
     if code != 200 or release.get('draft') is not False:
         raise RuntimeError('Could not complete the verified publication')
     print('Published: ' + release['html_url'])

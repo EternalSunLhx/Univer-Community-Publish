@@ -60,7 +60,7 @@ jobs:
             !_work/artifacts/bundle/**
           compression-level: 0
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 90
   publish:
     needs: build
     runs-on: ubuntu-24.04

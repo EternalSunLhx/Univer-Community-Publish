@@ -13,9 +13,9 @@ sudo chown 1026:100 /volume1/docker/univer-community/data
 sudo chmod 700 /volume1/docker/univer-community/data
 ```
 
-3. 从 [Releases](https://github.com/EternalSunLhx/Univer-Community-Publish/releases) 下载**同一个 Release** 的 `.tar`、`compose.yaml`、`SHA256SUMS` 与 `release-manifest.json`。只有验证通过的构建才会产生发布附件。
-4. 核对 `.tar` 的 SHA-256 后，在 **Container Manager → 镜像 → 操作 → 导入 → 从文件添加** 中导入镜像包，等镜像出现在列表。离线导入不要求 NAS 先能访问 GHCR。[群晖镜像导入说明](https://kb.synology.com/index.php/en-us/DSM/help/ContainerManager/docker_image?version=7)
-5. 将 Compose 放到项目目录。Release 附件版已经填好内部镜像标签；使用[仓库模板](../deploy/compose.yaml)时，把 `REPLACE_WITH_RELEASE_TAG` 换成清单中的完整固定标签。填写实际 `POC_PUBLIC_ORIGIN`；例如 `http://192.0.2.10:18084` 中的文档示例 IP 必须替换。HTTPS 地址也须包含实际端口，不加路径。
+3. 打开 [Releases](https://github.com/EternalSunLhx/Univer-Community-Publish/releases)，从同一个 Release 下载 `.tar` 镜像包和 `SHA256SUMS`，放在同一目录。这是全部两个手动上传的附件；校验文件只包含该镜像包的一行 SHA-256。Release 正文直接列出完整镜像标签、摘要、组件版本及验证结果；保存页面地址和这些信息。
+4. 在这两个文件所在目录运行 `sha256sum -c SHA256SUMS`，确认镜像包显示 `OK`，再在 **Container Manager → 镜像 → 操作 → 导入 → 从文件添加** 中导入镜像包，等镜像出现在列表。离线导入不要求 NAS 先能访问 GHCR。[群晖镜像导入说明](https://kb.synology.com/index.php/en-us/DSM/help/ContainerManager/docker_image?version=7)
+5. 从[主 README 的完整示例](../README.md#4-填写-yaml)或[仓库模板](../deploy/compose.yaml)复制 YAML，保存为项目目录中的 `compose.yaml`。把 `REPLACE_WITH_RELEASE_TAG` 换成 Release 正文或导入镜像列表中的真实标签 `workspace-vX.Y.Z-build.N`；大标题 `workspace-vX.Y.Z` 不能直接用作镜像标签。填写实际 `POC_PUBLIC_ORIGIN`；例如 `http://192.0.2.10:18084` 中的文档示例 IP 必须替换。HTTPS 地址也须包含实际端口，不加路径。
 6. 打开 **Container Manager → 项目 → 新增/创建**，项目名用 `univer-community`，路径选项目目录，来源上传修改好的 Compose，然后启动。[群晖项目向导](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project)
 7. 在项目详情检查容器状态、健康检查和日志。后续配置变更可通过项目的 YAML 配置页面应用；不能只修改一份未被项目采用的本地文件。
 
@@ -39,20 +39,20 @@ sudo docker compose -f compose.yaml logs --tail=100 office-univer
 
 ## 离线镜像
 
-发布产物中的离线镜像使用固定命名格式 `univer-community-vX.Y.Z-linux-amd64.tar`，例如 `univer-community-v0.7.1-linux-amd64.tar`，文件名不含 `build.N`。先按同一 Release 的 `SHA256SUMS` 核对，再在镜像页面导入，或执行：
+发布产物中的离线镜像使用固定命名格式 `univer-community-vX.Y.Z-linux-amd64.tar`，例如 `univer-community-v0.7.1-linux-amd64.tar`，文件名不含 `build.N`。将同一 Release 的镜像包与 `SHA256SUMS` 放在同一目录，校验通过后再在镜像页面导入，或执行：
 
 ```sh
-sha256sum univer-community-v0.7.1-linux-amd64.tar
+sha256sum -c SHA256SUMS
 sudo docker image load -i univer-community-v0.7.1-linux-amd64.tar
 ```
 
-示例版本换成实际下载版本。**同一 Workspace 版本的不同 Release 可提供同名 tar**，但镜像内仍是唯一标签 `workspace-vX.Y.Z-build.N`。因此必须连同该次 `release-manifest.json`、Compose 和校验文件一起保存，不能只凭 tar 文件名判断构建版本。
+示例版本换成实际下载版本。**同一 Workspace 版本的不同 Release 可显示相同大标题并提供同名 tar**，但镜像内仍是唯一标签 `workspace-vX.Y.Z-build.N`。请把镜像包与同次 `SHA256SUMS` 一起保存，并记录 Release 页面地址和正文中的完整镜像标签，不能只凭标题或 tar 文件名判断构建版本。Release 不另附 Compose、JSON 清单或日志；详细日志可在对应 Actions 运行的工件中查看。
 
 离线导入后，Compose 使用镜像内完整标签，执行 `docker compose -f compose.yaml up -d --pull never`。支持该设置的 Compose 版本也可在服务下增加 `pull_policy: never`。在线部署可固定 Release 的完整仓库摘要 `ghcr.io/eternalsunlhx/univer-community@sha256:…`；离线 `docker load` 后优先使用其保留的标签，不能假设清单摘要已经注册为本地仓库引用。
 
 ## 升级与回退
 
-升级顺序是：停止项目 → 完整备份 → 导入新 tar → 换成对应 Release 的 YAML/固定标签 → 启动 → 验证登录、保存和导出。数据包含 SQLite 账号与权限库、安装归属标记、文档状态与附件，不能只备份数据库文件，也不要在应用仍写 SQLite 时直接复制单个库文件。
+升级顺序是：停止项目 → 完整备份 → 导入新 tar → 在当前 YAML 中更新为新 Release 正文列出的完整固定标签 → 启动 → 验证登录、保存和导出。更新前核对 README 或仓库模板的配置变更，保留已填写的访问地址与 GitLab 配置。数据包含 SQLite 账号与权限库、安装归属标记、文档状态与附件，不能只备份数据库文件，也不要在应用仍写 SQLite 时直接复制单个库文件。
 
 SSH 备份示例，先把时间后缀替换为本次备份标识：
 
@@ -62,7 +62,7 @@ sudo docker compose -f compose.yaml stop
 sudo tar -czf /volume1/docker/univer-community-data-YYYYMMDD-HHMM.tar.gz -C /volume1/docker/univer-community data
 ```
 
-另存当前采用的 YAML、Release 清单和校验信息。若 DSM 项目使用的是 `docker-compose.yml`，保存那一份实际配置。备份完成后再更新镜像并启动；备份应和原数据一样限制访问。
+另存当前采用的 YAML、Release 页面地址，以及正文中的镜像标签与 SHA-256。若 DSM 项目使用的是 `docker-compose.yml`，保存那一份实际配置。备份完成后再更新镜像并启动；备份应和原数据一样限制访问。
 
 当前兼容层只创建或打开本应用拥有的 V37 数据库，不迁移原官方 Workspace 的 V25–V36 数据库。旧官方数据目录不能直接接入；应用会拒绝缺少 Community 归属标记或版本不符的已有数据库。
 
