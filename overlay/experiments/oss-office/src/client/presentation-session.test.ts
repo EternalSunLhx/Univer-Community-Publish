@@ -97,3 +97,14 @@ test('readonly presentations request a viewer and reject import before validatio
   assert.equal(bridgeCalls.some(call => call.type === 'import'), false);
   assert.doesNotMatch(document.body.textContent!, /单元格|浮动图片|粘贴图片时/u);
 });
+
+test('the mounted presentation closes its host File menu on iframe pointer and Escape', async t => {
+  const { frame, dom } = await environment(t);
+  const menu = document.querySelector<HTMLDetailsElement>('.editor-menu')!;
+  menu.open = true;
+  frame.contentDocument!.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }));
+  assert.equal(menu.open, false);
+  menu.open = true;
+  frame.contentDocument!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(menu.open, false);
+});

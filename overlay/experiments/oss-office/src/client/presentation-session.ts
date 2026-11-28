@@ -47,6 +47,7 @@ export class PresentationSession extends NativeSession {
       frame.referrerPolicy = 'no-referrer';
       frame.src = `/presentation/index.html#token=${encodeURIComponent(this.token)}`;
       this.frame = frame; this.canvas.replaceChildren(frame);
+      this.bindMenuFrame(frame);
       const timeout = setTimeout(() => this.rejectBridge?.(new Error('PPT 编辑器未能加载。请检查本地构建是否包含 presentation 组件。')), 30_000);
       try { await this.readyBridge; } finally { clearTimeout(timeout); }
     }
@@ -87,6 +88,8 @@ export class PresentationSession extends NativeSession {
     this.notice('已导入 PPTX。请检查字体和排版；复杂动画、SmartArt 等内容不能保证完整保留。');
   }
   protected async exportNative() {
+    const current = await this.call('snapshot');
+    if (current.snapshot) { this.latest = current.snapshot; this.capture(); await this.flush(); }
     const result = await this.call('export');
     if (!(result.bytes instanceof ArrayBuffer)) throw new Error('PPTX 导出未返回文件内容。');
     downloadBlob(new Blob([result.bytes], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }), `${this.bootstrap.title}.pptx`);

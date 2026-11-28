@@ -1,5 +1,6 @@
 import type { NativeOfficeModel } from '../shared/office-model.js';
 import { requestJson, WorkspaceError, type DocumentBootstrap } from './workspace-api.js';
+import { createEditorMenus, type EditorMenus } from './editor-menus.js';
 
 export interface NativeContent {
   kind: 'doc' | 'slide'; model: NativeOfficeModel; version: string; revision: number;
@@ -38,6 +39,7 @@ export abstract class NativeSession {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private poll: ReturnType<typeof setInterval> | undefined;
   private readonly controls: HTMLElement;
+  private readonly menus: EditorMenus;
   private readonly unload = (event: BeforeUnloadEvent) => {
     if (this.dirty || this.retry || this.busy || this.inFlight) { event.preventDefault(); event.returnValue = ''; }
   };
@@ -64,6 +66,7 @@ export abstract class NativeSession {
     this.canvas = this.part('canvas');
     this.controls = root.querySelector('.editor-file-actions')!;
     root.closest('.document-workspace')?.querySelector('.heading-spacer')?.replaceWith(this.controls);
+    this.menus = createEditorMenus(this.controls);
     this.controls.addEventListener('click', this.click);
     this.part<HTMLInputElement>('file').addEventListener('change', event => {
       const input = event.currentTarget as HTMLInputElement, file = input.files?.[0]; input.value = '';
@@ -81,6 +84,7 @@ export abstract class NativeSession {
     return (this.root.querySelector<T>(`[data-native-part="${name}"]`) ?? this.controls?.querySelector<T>(`[data-native-part="${name}"]`))!;
   }
   protected notice(message: string) { if (!this.disposed) { this.part('notice').textContent = message; this.part('notice').hidden = false; } }
+  protected bindMenuFrame(frame: HTMLIFrameElement) { this.menus.bindFrame(frame); }
   protected abstract mountSnapshot(model: NativeOfficeModel): Promise<void>;
   protected abstract readSnapshot(): NativeOfficeModel;
   protected abstract releaseEditor(): void;
@@ -229,6 +233,7 @@ export abstract class NativeSession {
   dispose() {
     this.disposed = true; clearTimeout(this.timer); clearInterval(this.poll);
     window.removeEventListener('beforeunload', this.unload); this.controls.removeEventListener('click', this.click);
+    this.menus.dispose();
     this.releaseEditor(); this.controls.remove();
   }
 }

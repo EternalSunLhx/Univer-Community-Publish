@@ -4,6 +4,7 @@ import { ModelBinding } from './model-binding.js';
 import { RoomSync, newId, type SyncStatus } from './sync.js';
 import { UniverView } from './univer-view.js';
 import { requestJson, type DocumentBootstrap } from './workspace-api.js';
+import { createEditorMenus, type EditorMenus } from './editor-menus.js';
 
 /** Owns one mounted document and releases all subscriptions when navigation changes. */
 export class EditorSession {
@@ -20,11 +21,7 @@ export class EditorSession {
   private status: SyncStatus = { connected: false, ready: false, pending: 0, terminal: false, historyGeneration: 0, message: '正在打开文档…' };
   private readonly paste = (event: ClipboardEvent) => this.onPaste(event);
   private readonly controls: HTMLElement;
-  private readonly closeMenus = (event: Event) => {
-    for (const menu of this.controls.querySelectorAll<HTMLDetailsElement>('details[open]')) {
-      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !menu.contains(event.target as Node)) menu.open = false;
-    }
-  };
+  private readonly menus: EditorMenus;
   private readonly onActionClick = (event: MouseEvent) => {
     const action = (event.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
     if (!action) return;
@@ -81,8 +78,7 @@ export class EditorSession {
         getRevision: () => ({ version: this.sync.currentVersion, epoch: this.sync.currentEpoch }) });
     this.root.addEventListener('click', this.onActionClick);
     if (!this.root.contains(this.controls)) this.controls.addEventListener('click', this.onActionClick);
-    document.addEventListener('pointerdown', this.closeMenus);
-    document.addEventListener('keydown', this.closeMenus);
+    this.menus = createEditorMenus(this.controls);
     this.part<HTMLInputElement>('image-file').addEventListener('change', (event) => {
       const input = event.currentTarget as HTMLInputElement;
       const file = input.files?.[0]; input.value = '';
@@ -221,8 +217,7 @@ export class EditorSession {
     this.disposed = true;
     document.removeEventListener('paste', this.paste, true);
     window.removeEventListener('beforeunload', this.beforeUnload);
-    document.removeEventListener('pointerdown', this.closeMenus);
-    document.removeEventListener('keydown', this.closeMenus);
+    this.menus.dispose();
     this.root.removeEventListener('click', this.onActionClick);
     this.controls.removeEventListener('click', this.onActionClick);
     this.controls.remove();

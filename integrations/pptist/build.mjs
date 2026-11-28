@@ -95,6 +95,14 @@ export function adaptSource(file, input) {
     text = text.slice(0, start) + text.slice(end);
   }
   else if (file === 'src/main.ts') patch("import '@/assets/styles/font.scss'\n", '');
+  else if (file === 'src/views/components/element/ProsemirrorEditor.vue') {
+    patch("import { computed, onMounted, onUnmounted, useTemplateRef, watch } from 'vue'",
+      "import { computed, onMounted, onBeforeUnmount, onUnmounted, useTemplateRef, watch } from 'vue'");
+    patch('const handleBlur = () => {\n  mainStore.setDisableHotkeysState(false)',
+      'const handleBlur = () => {\n  handleInput.flush()\n  mainStore.setDisableHotkeysState(false)');
+    patch('onUnmounted(() => {\n  editorView && editorView.destroy()\n})',
+      'onBeforeUnmount(() => {\n  handleInput.flush()\n  handleInput.cancel()\n  handleClick.cancel()\n})\nonUnmounted(() => {\n  editorView && editorView.destroy()\n})');
+  }
   else throw new Error(`Unexpected PPTist adaptation target: ${file}`);
   return text;
 }
@@ -163,6 +171,7 @@ export async function buildPptist(options) {
   const patches = [
     'src/hooks/useImport.ts', 'src/hooks/useExport.ts', 'src/hooks/useGlobalHotkey.ts', 'src/views/Editor/CanvasTool/index.vue',
     'src/views/Editor/Thumbnails/index.vue', 'src/views/Editor/Toolbar/common/RichTextBase.vue', 'vite.config.ts', 'src/main.ts',
+    'src/views/components/element/ProsemirrorEditor.vue',
   ];
   for (const file of patches) await writeFile(join(workdir, file), adaptSource(file, await readFile(join(workdir, file), 'utf8')));
   const overrides = {

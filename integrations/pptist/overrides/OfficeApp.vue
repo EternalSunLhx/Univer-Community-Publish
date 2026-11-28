@@ -77,6 +77,10 @@ const receive = (event: MessageEvent) => {
   const request = event.data
   queue = queue.then(async () => {
     if (disposed) return
+    const active = document.activeElement
+    if (active instanceof HTMLElement) active.blur()
+    await nextTick()
+    if (disposed) return
     busy.value = true
     suppressed++
     try {

@@ -117,7 +117,12 @@ export async function smokeImage(image, receipt) {
       const opened = await request(`/poc/api/documents/${file.id}/content`, {}, cookie);
       assert.equal(opened.status, 200); const content = await opened.json();
       assert.equal(content.kind, kind);
-      if (kind === 'doc') content.model.snapshot.body.dataStream = 'Word durable smoke\r\n';
+      if (kind === 'doc') {
+        const body = content.model.snapshot.body;
+        body.dataStream = 'Word durable smoke\r\n';
+        body.paragraphs = [{ startIndex: body.dataStream.length - 2 }];
+        body.sectionBreaks = [{ startIndex: body.dataStream.length - 1 }];
+      }
       else content.model.snapshot.slides[0].elements.push({ id: 'smoke-text', type: 'text', left: 10, top: 10, width: 200, height: 60,
         rotate: 0, content: '<p>PPT durable smoke</p>', defaultFontName: 'Arial', defaultColor: '#333333' });
       const saved = await request(`/poc/api/documents/${file.id}/content`, { method: 'PUT', headers: { 'content-type': 'application/json' },
