@@ -36,6 +36,7 @@ export class UniverView {
   private queued = false;
   private dirty = false;
   private editing = false;
+  private accessBlocked = false;
   private disposed = false;
   private forceReset = false;
   private menuState = '';
@@ -121,13 +122,24 @@ export class UniverView {
   }
 
   get isEditing() { return this.editing; }
+  blockAccess() { this.accessBlocked = true; this.container.inert = true; this.refreshMenuState(); }
+  async setRole(role: 'editor' | 'viewer') {
+    this.actions.role = role;
+    await this.api.getWorkbook(this.unitId)?.getWorkbookPermission().setMode(role);
+    this.refreshMenuState();
+  }
+  recoverySnapshot() {
+    const inputs = [...this.container.querySelectorAll<HTMLElement>('input,textarea,[contenteditable="true"]')]
+      .map(input => ({ label: input.getAttribute('aria-label') ?? '', value: 'value' in input ? String(input.value) : input.textContent ?? '' })).filter(input => input.value);
+    return { workbook: this.api.getWorkbook(this.unitId)?.save(), pendingInputs: inputs };
+  }
   /** An ordinary durable ACK advances the revision without changing Y.Doc. */
   refreshRevision() { this.queueProjection(); }
   get isProjecting() { return this.projecting || this.committing || Boolean(this.nativeBase); }
   private nativeSheetId() { return this.api.getWorkbook(this.unitId)?.getActiveSheet()?.getSheetId() ?? PRIMARY_SHEET_ID; }
   get activeSheetId() { const id = this.nativeSheetId(); return id === PRIMARY_SHEET_ID || this.previous?.extraSheets?.[id] ? id : PRIMARY_SHEET_ID; }
   private sheet(id = this.nativeSheetId()) { return this.api.getWorkbook(this.unitId)?.getSheetBySheetId(id); }
-  private writable() { return this.canEdit() && !this.projecting && !this.committing && !this.disposed; }
+  private writable() { return !this.accessBlocked && this.canEdit() && !this.projecting && !this.committing && !this.disposed; }
   activeCell() {
     if (!this.previous) throw new Error('编辑器尚未就绪。');
     const sheetId = this.activeSheetId; const model = getSheet(this.previous, sheetId); const range = this.sheet(sheetId)?.getActiveRange();
@@ -157,7 +169,7 @@ export class UniverView {
     this.captureFrame = requestAnimationFrame(() => { this.captureFrame = null; if (!this.editing) void this.captureNative(); });
   }
   private async captureNative() {
-    if (!this.nativeBase || this.committing || this.editing || this.disposed) return;
+    if (this.accessBlocked || !this.nativeBase || this.committing || this.editing || this.disposed) return;
     const base = this.nativeBase; const revision = { baseVersion: this.nativeVersion, epoch: this.nativeEpoch };
     let attempted: NormalizedDoc | null = null;
     try {
@@ -247,11 +259,11 @@ export class UniverView {
 
   private queueProjection = () => {
     this.dirty = true;
-    if (this.queued || this.projecting || this.committing || this.editing || this.nativeBase || this.disposed) return;
+    if (this.accessBlocked || this.queued || this.projecting || this.committing || this.editing || this.nativeBase || this.disposed) return;
     this.queued = true; queueMicrotask(() => { this.queued = false; void this.project(); });
   };
   private async project() {
-    if (this.projecting || this.committing || this.editing || this.nativeBase || this.disposed) return;
+    if (this.accessBlocked || this.projecting || this.committing || this.editing || this.nativeBase || this.disposed) return;
     this.dirty = false; this.projecting = true; this.container.inert = true; this.depth++; this.onState();
     try {
       const revision = this.actions.getRevision?.() ?? { version: this.binding.version, epoch: this.binding.epoch };
@@ -317,7 +329,7 @@ export class UniverView {
       if (![...afterImages.keys()].some(key => this.failedImages.has(key))) this.imageNotice(null);
       this.projectedVersion = version; this.projectedEpoch = epoch; this.binding.setViewRevision(version, epoch);
     } catch (error) { if (!this.disposed) { console.warn('[office] native projection failed', error); this.notice('编辑器暂时无法更新，请先保留草稿，再刷新页面重试。'); } }
-    finally { this.depth--; this.projecting = false; this.container.inert = false; if (!this.disposed) this.onState(); if (this.dirty) this.queueProjection(); }
+    finally { this.depth--; this.projecting = false; this.container.inert = this.accessBlocked; if (!this.disposed) this.onState(); if (this.dirty) this.queueProjection(); }
   }
   private async renderReady() {
     if (this.api.getCurrentLifecycleStage() < LifecycleStages.Steady) await new Promise<void>((resolve, reject) => {

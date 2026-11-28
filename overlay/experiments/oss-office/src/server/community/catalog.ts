@@ -26,6 +26,8 @@ import type { IdentityModule } from '../../../../../apps/workspace/server/src/mo
 import { HttpError, identifier, invalid } from '../errors.js';
 import { MANIFEST_FORMAT, type OfficeAuthority } from '../authority.js';
 import { officeKind } from '../../shared/office-model.js';
+import { CatalogNames, validNodeName } from './document-names.js';
+import { MutationGate } from './mutation-gate.js';
 
 /** Only a new, explicitly owned community database may be opened for writes. No legacy upgrade is attempted. */
 export async function openCommunityCatalog(directory: string, now: () => number = Date.now) {
@@ -49,22 +51,29 @@ export async function openCommunityCatalog(directory: string, now: () => number 
     }
   }
   const database = new SqliteDatabase(filename);
+  const mutations = new MutationGate();
+  const names = new CatalogNames(database.connection);
   const identityRepository = new SqliteIdentityRepository(database);
   const accessRepository = new SqliteAccessRepository(database);
   const access = createAccessResolver(accessRepository);
-  const spaces = createSpacesModule({ repository: new SqliteSpacesRepository(database), pins: new SqliteSpacePinsRepository(database), access, now });
-  const nodes = createNodesModule({ repository: new SqliteNodesRepository(database, accessRepository), access, sourceRates: identityRepository, now });
+  const spaces = mutations.methods(createSpacesModule({ repository: new SqliteSpacesRepository(database), pins: new SqliteSpacePinsRepository(database), access, now }),
+    ['setPins', 'resetPins', 'createTeamSpace', 'setStar', 'update']);
+  const nodes = mutations.methods(createNodesModule({ repository: new SqliteNodesRepository(database, accessRepository), access, sourceRates: identityRepository, now }), ['create', 'update']);
   const permissionsRepository = new SqlitePermissionsRepository(database, accessRepository);
-  const permissions = createPermissionsModule({ repository: permissionsRepository, access, now });
+  const permissions = mutations.methods(createPermissionsModule({ repository: permissionsRepository, access, now }),
+    ['upsertTeamMember', 'removeTeamMember', 'upsertNodeGrant', 'removeNodeGrant', 'updateNodeLinkSharing']);
   const blobs = createBlobsModule({ repository: new SqliteBlobsRepository(database, accessRepository), access, store: new LocalBlobStore(join(directory, 'manifest-blobs')), now });
-  const trash = createTrashModule({ repository: new SqliteTrashRepository(database, accessRepository), access, now });
-  return { database, identityRepository, access, spaces, nodes, permissions, blobs, trash, close: async () => database.close() };
+  const trash = mutations.methods(createTrashModule({ repository: new SqliteTrashRepository(database, accessRepository), access, now }),
+    ['trashNode', 'trashNodeOnce', 'restore', 'removePermanently']);
+  return { database, identityRepository, access, spaces, nodes, permissions, blobs, trash, names, mutations,
+    close: async () => { await mutations.close(); await names.close(); database.close(); } };
 }
 export type CommunityCatalog = Awaited<ReturnType<typeof openCommunityCatalog>>;
 
 export class LocalOfficeAuthority implements OfficeAuthority {
   constructor(readonly catalog: CommunityCatalog, readonly identity: IdentityModule) {}
   get cookieName() { return this.identity.cookieName; }
+  withMutation<T>(operation: () => Promise<T>): Promise<T> { return this.catalog.mutations.run(operation); }
 
   async principal(cookie: string | undefined) {
     try {
@@ -106,15 +115,17 @@ export class LocalOfficeAuthority implements OfficeAuthority {
     try { kind = officeKind(record.kind ?? 'sheet'); } catch { throw invalid('Unsupported Office document kind.'); }
     const spaceId = identifier(record.spaceId);
     const parentNodeId = record.parentNodeId == null ? null : identifier(record.parentNodeId);
-    if (typeof record.name !== 'string' || !record.name.trim() || record.name.length > 180) throw invalid('A document name is required.');
-    const title = record.name.trim();
-    const bytes = Buffer.from(JSON.stringify({ format: MANIFEST_FORMAT, schemaVersion: 1, documentKey: randomUUID(), ...(kind === 'sheet' ? {} : { kind }) }));
-    const reserved = await this.catalog.blobs.createUpload(principal, randomUUID(), {
-      spaceId, parentNodeId, name: title, originalFilename: `${title}.oss-${kind}.json`, byteSize: bytes.length, declaredMediaType: 'application/json',
-    });
-    await this.catalog.blobs.upload(principal.user.id, reserved.body.upload.id, String(bytes.length), Readable.from([bytes]));
-    const completed = await this.catalog.blobs.complete(principal, reserved.body.upload.id);
-    if (completed.body.node.resource?.kind !== 'blob') throw new Error('Community document creation failed.');
-    return { id: completed.body.node.resource.id, nodeId: completed.body.node.id, title, kind };
+    const requestedTitle = validNodeName(record.name);
+    return this.withMutation(() => this.catalog.names.run(async () => {
+      const title = this.catalog.names.uniqueName(spaceId, parentNodeId, requestedTitle);
+      const bytes = Buffer.from(JSON.stringify({ format: MANIFEST_FORMAT, schemaVersion: 1, documentKey: randomUUID(), ...(kind === 'sheet' ? {} : { kind }) }));
+      const reserved = await this.catalog.blobs.createUpload(principal, randomUUID(), {
+        spaceId, parentNodeId, name: title, originalFilename: `${title}.oss-${kind}.json`, byteSize: bytes.length, declaredMediaType: 'application/json',
+      });
+      await this.catalog.blobs.upload(principal.user.id, reserved.body.upload.id, String(bytes.length), Readable.from([bytes]));
+      const completed = await this.catalog.blobs.complete(principal, reserved.body.upload.id);
+      if (completed.body.node.resource?.kind !== 'blob') throw new Error('Community document creation failed.');
+      return { id: completed.body.node.resource.id, nodeId: completed.body.node.id, title: completed.body.node.name, kind };
+    }));
   }
 }

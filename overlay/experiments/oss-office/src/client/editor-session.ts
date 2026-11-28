@@ -14,6 +14,8 @@ export class EditorSession {
   private readonly doc = new Y.Doc();
   private busy = false;
   private disposed = false;
+  private accessBlocked = false;
+  private metadataTitle?: string;
   private historyGeneration = 0;
   private readonly beforeUnload = (event: BeforeUnloadEvent) => {
     if (this.status.pending || this.busy || this.view?.isEditing) { event.preventDefault(); event.returnValue = ''; }
@@ -98,13 +100,15 @@ export class EditorSession {
 
   private part<T extends HTMLElement = HTMLElement>(name: string): T { return (this.root.querySelector<T>(`[data-part="${name}"]`) ?? this.controls.querySelector<T>(`[data-part="${name}"]`))!; }
   private button(action: string) { return (this.root.querySelector<HTMLButtonElement>(`[data-action="${action}"]`) ?? this.controls.querySelector<HTMLButtonElement>(`[data-action="${action}"]`))!; }
-  private editable() { return this.bootstrap.role === 'editor' && this.status.ready && !this.status.terminal; }
+  private editable() { return !this.accessBlocked && this.bootstrap.role === 'editor' && this.status.ready && !this.status.terminal; }
   private available() { return this.editable() && !this.busy && !this.view?.isEditing && !this.view?.isProjecting; }
   canLeave(): boolean { return !this.status.pending && !this.busy && !this.view?.isEditing || confirm('仍有未确认、未同步的编辑，或文件操作未完成。离开前请保留草稿，继续离开吗？'); }
 
   private onDocumentChanged = () => {
     if (this.disposed) return;
-    this.changed(readDocument(this.doc).name);
+    const name = readDocument(this.doc).name;
+    if (name === this.metadataTitle) this.metadataTitle = undefined;
+    this.changed(this.metadataTitle ?? name);
     this.refresh();
   };
 
@@ -114,14 +118,40 @@ export class EditorSession {
     const editing = Boolean(this.view?.isEditing);
     const status = this.part('status');
     const detail = this.busy ? '正在处理文件…' : projecting ? '正在更新编辑器…' : editing ? '正在编辑，按 Enter 确认后保存' : this.status.message;
-    status.textContent = this.status.terminal ? '同步异常' : this.busy ? '处理中…' : projecting ? '更新中…' : editing ? '编辑中' : !this.status.connected ? '连接中…' : this.status.pending ? '保存中…' : '已保存';
+    status.textContent = this.accessBlocked || this.status.terminal ? '同步异常' : this.bootstrap.role === 'viewer' ? '只读' : this.busy ? '处理中…' : projecting ? '更新中…' : editing ? '编辑中' : !this.status.connected ? '连接中…' : this.status.pending ? '保存中…' : '已保存';
     status.title = detail; status.setAttribute('aria-label', detail);
     status.dataset.state = this.status.terminal ? 'error' : this.status.connected && !this.status.pending && !this.busy && !editing ? 'saved' : 'pending';
     status.setAttribute('aria-busy', String(this.busy || projecting || editing));
     this.root.setAttribute('aria-busy', String(this.busy || projecting || editing));
     this.button('import').disabled = !this.available() || !this.sync?.isSaved;
-    this.button('export').disabled = this.busy || !this.sync?.isSaved;
+    this.button('export').disabled = this.accessBlocked || this.busy || this.bootstrap.role !== 'viewer' && !this.sync?.isSaved;
     this.view?.refreshMenuState();
+  }
+
+  blockAccess(message: string) {
+    if (this.disposed || this.accessBlocked) return;
+    let draft: string;
+    try { draft = JSON.stringify({ document: readDocument(this.doc), editor: this.view.recoverySnapshot() }, null, 2); }
+    catch { draft = JSON.stringify(readDocument(this.doc), null, 2); }
+    this.accessBlocked = true; this.view.blockAccess();
+    this.sync.block(message, draft); this.notice(message, draft); this.refresh();
+  }
+
+  accessState() { return this.sync.currentVersion; }
+  async revalidateAccess(access: DocumentBootstrap, expectedState?: unknown) {
+    if (this.disposed || this.accessBlocked) return;
+    if (access.role !== this.bootstrap.role) {
+      if (this.status.pending || this.busy || this.view.isEditing || this.view.isProjecting) {
+        this.blockAccess('文件权限已变化。未确认的编辑和单元格输入已保留为草稿，请先复制草稿，再重新打开文件。'); return;
+      }
+      this.bootstrap.role = access.role;
+      this.sync.setRole(access.role);
+      await this.view.setRole(access.role);
+      this.notice(access.role === 'viewer' ? '文件权限已改为只读，可以继续阅读和导出。' : '文件权限已更新，正在重新确认协同连接。');
+      this.refresh();
+    }
+    if (expectedState !== undefined && expectedState !== this.sync.currentVersion) return false;
+    this.metadataTitle = access.title; this.bootstrap.title = access.title; this.changed(access.title);
   }
 
   private notice(message: string, draft?: string) {
@@ -178,7 +208,7 @@ export class EditorSession {
   }
 
   private async exportFile() {
-    if (!this.sync.isSaved || this.busy) return;
+    if (this.accessBlocked || this.busy || this.bootstrap.role !== 'viewer' && !this.sync.isSaved) return;
     this.busy = true; this.refresh();
     try {
       const response = await fetch(`/poc/api/documents/${encodeURIComponent(this.bootstrap.id)}/export`, { credentials: 'same-origin' });

@@ -35,6 +35,10 @@ export class Rooms {
   private readonly queues = new Map<string, Promise<void>>();
   constructor(readonly store: DocumentStore, readonly workspace: OfficeAuthority) {}
 
+  private mutate<T>(operation: () => Promise<T>): Promise<T> {
+    return this.workspace.withMutation ? this.workspace.withMutation(operation) : operation();
+  }
+
   private async run<T>(id: string, operation: (room: Room) => Promise<T>): Promise<T> {
     identifier(id);
     const previous = this.queues.get(id) ?? Promise.resolve();
@@ -64,14 +68,16 @@ export class Rooms {
   }
 
   async create(cookie: string, input: unknown) {
-    if (input && typeof input === 'object' && !Array.isArray(input) && 'kind' in input && input.kind !== 'sheet') throw new HttpError(415, 'DOCUMENT_KIND_MISMATCH', 'Use the native Office creation API for this document kind.');
-    const record = await this.workspace.create(cookie, input);
-    const document = new Y.Doc();
-    try {
-      initializeDocument(document, record.title, randomUUID);
-      await this.store.create({ ...record, schemaVersion: 1 }, Y.encodeStateAsUpdate(document));
-    } finally { document.destroy(); }
-    return record;
+    return this.mutate(async () => {
+      if (input && typeof input === 'object' && !Array.isArray(input) && 'kind' in input && input.kind !== 'sheet') throw new HttpError(415, 'DOCUMENT_KIND_MISMATCH', 'Use the native Office creation API for this document kind.');
+      const record = await this.workspace.create(cookie, input);
+      const document = new Y.Doc();
+      try {
+        initializeDocument(document, record.title, randomUUID);
+        await this.store.create({ ...record, schemaVersion: 1 }, Y.encodeStateAsUpdate(document));
+      } finally { document.destroy(); }
+      return record;
+    });
   }
 
   async bootstrap(id: string, cookie: string) {
@@ -120,7 +126,7 @@ export class Rooms {
     }
     if (message.type !== 'update' || typeof message.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(message.id)) throw invalid('Invalid update envelope.');
     const bytes = fromBase64(message.data, MAX_UPDATE_BYTES);
-    await this.run(peer.documentId, async (room) => {
+    await this.mutate(() => this.run(peer.documentId, async (room) => {
       const access = await this.authorize(peer.documentId, peer.cookie, true);
       const current = readDocument(room.document);
       const currentEpoch = epoch(room.document);
@@ -144,7 +150,7 @@ export class Rooms {
         await this.broadcast(room, peer, { type: 'update', id: message.id, data: base64(bytes), origin: access.user.id,
           version: documentVersion(room.document), epoch: currentEpoch });
       } finally { candidate.destroy(); }
-    });
+    }));
   }
 
   /** Stage range-addressed edits against a durable revision before exposing them locally. */
@@ -155,7 +161,7 @@ export class Rooms {
       || typeof value.baseVersion !== 'string' || !/^[a-f0-9]{64}$/u.test(value.baseVersion)) throw invalid('Invalid worksheet revision.');
     const operationId = value.operationId;
     const bytes = fromBase64(value.update, MAX_UPDATE_BYTES);
-    return this.run(id, async room => {
+    return this.mutate(() => this.run(id, async room => {
       const access = await this.authorize(id, cookie, true);
       if (documentVersion(room.document) !== value.baseVersion) {
         throw new HttpError(409, 'DOCUMENT_CHANGED', '其他成员刚刚修改了此文档，本次操作尚未保存。编辑器会恢复最新状态，请重试。');
@@ -177,11 +183,11 @@ export class Rooms {
         await this.broadcast(room, null, { type: 'update', ...result, origin: access.user.id });
         return result;
       } finally { candidate.destroy(); }
-    });
+    }));
   }
 
   async replace(id: string, cookie: string, model: NormalizedDoc, expectedVersion: string): Promise<string> {
-    return this.run(id, async (room) => {
+    return this.mutate(() => this.run(id, async (room) => {
       const access = await this.authorize(id, cookie, true);
       if (documentVersion(room.document) !== expectedVersion) throw new HttpError(409, 'DOCUMENT_CHANGED', 'The document changed during import. Retry from its latest saved state.');
       const candidate = new Y.Doc();
@@ -198,11 +204,11 @@ export class Rooms {
           version: documentVersion(room.document), epoch: epoch(room.document) });
         return documentVersion(room.document);
       } finally { candidate.destroy(); }
-    });
+    }));
   }
 
   async rename(id: string, cookie: string, name: string): Promise<void> {
-    await this.run(id, async (room) => {
+    await this.mutate(() => this.run(id, async (room) => {
       const access = await this.authorize(id, cookie, true);
       const candidate = new Y.Doc();
       try {
@@ -216,7 +222,7 @@ export class Rooms {
         await this.broadcast(room, null, { type: 'update', data: base64(update), origin: access.user.id,
           version: documentVersion(room.document), epoch: epoch(room.document) });
       } finally { candidate.destroy(); }
-    });
+    }));
   }
 
   private async validate(id: string, document: Y.Doc): Promise<NormalizedDoc> {

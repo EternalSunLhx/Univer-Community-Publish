@@ -10,6 +10,7 @@ import type { DocumentStore } from '../store.js';
 import { officeKind, type OfficeKind } from '../../shared/office-model.js';
 import type { createCommunityAuth } from './auth.js';
 import type { CommunityCatalog, LocalOfficeAuthority } from './catalog.js';
+import { validNodeName } from './document-names.js';
 
 export function nodeItem(node: NodeSummary, kind: OfficeKind = 'sheet') {
   return {
@@ -84,7 +85,10 @@ export function createCommunityRoutes(options: {
   });
   router.post('/folders', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);
-    const node = await catalog.nodes.create(user.id, { spaceId: request.body?.spaceId, parentNodeId: request.body?.parentId ?? null, name: request.body?.name });
+    const spaceId = identifier(request.body?.spaceId), parentNodeId = request.body?.parentId == null ? null : identifier(request.body.parentId);
+    const requestedName = validNodeName(request.body?.name, 255);
+    const node = await catalog.mutations.run(() => catalog.names.run(async () => catalog.nodes.create(user.id, { spaceId, parentNodeId,
+      name: catalog.names.uniqueName(spaceId, parentNodeId, requestedName, 255) })));
     response.status(201).json(nodeItem(node));
   });
   router.post('/documents', async (request, response) => {
@@ -101,16 +105,37 @@ export function createCommunityRoutes(options: {
   router.patch('/nodes/:id', async (request, response) => {
     const principal = await authority.principal(request.headers.cookie);
     if (!request.body || Object.keys(request.body).some((key) => !['name', 'parentId'].includes(key))) throw invalid();
-    if (request.body.name !== undefined && (typeof request.body.name !== 'string' || request.body.name.length > 180)) throw invalid('The name is too long.');
-    const node = await catalog.nodes.update(principal, identifier(request.params.id), {
-      ...(request.body.name !== undefined ? { name: request.body.name } : {}),
-      ...(request.body.parentId !== undefined ? { parentNodeId: request.body.parentId } : {}),
-    });
-    if (node.resource && request.body.name !== undefined) {
-      const record = await options.store.record(node.resource.id);
-      if (record.kind === 'sheet') await options.rooms().rename(node.resource.id, request.headers.cookie!, node.name);
-      else await options.nativeRooms().rename(node.resource.id, request.headers.cookie!, node.name);
-    }
+    const id = identifier(request.params.id);
+    const name = request.body.name === undefined ? undefined : validNodeName(request.body.name);
+    const parentNodeId = request.body.parentId === undefined ? undefined : request.body.parentId === null ? null : identifier(request.body.parentId);
+    const node = await catalog.mutations.run(() => catalog.names.run(async () => {
+      const source = await catalog.access.resolveNode(principal.user.id, id);
+      if (!source) throw new HttpError(404, 'NOT_FOUND', 'The node was not found.');
+      if ((name !== undefined && !source.capabilities.rename) || (parentNodeId !== undefined && !source.capabilities.move)) throw new HttpError(403, 'FORBIDDEN', '你没有修改此文件名称或位置的权限。');
+      if (parentNodeId !== undefined) {
+        if (parentNodeId === null) {
+          const space = await catalog.access.resolveSpace(principal.user.id, source.spaceId);
+          if (!space) throw new HttpError(404, 'NOT_FOUND', 'The space was not found.');
+          if (!space.capabilities.createAtRoot) throw new HttpError(403, 'FORBIDDEN', '你没有在目标目录创建文件的权限。');
+        } else {
+          const target = await catalog.access.resolveNode(principal.user.id, parentNodeId);
+          if (!target || target.spaceId !== source.spaceId) throw new HttpError(404, 'NOT_FOUND', 'The folder was not found.');
+          if (!target.capabilities.createChildren) throw new HttpError(403, 'FORBIDDEN', '你没有在目标目录创建文件的权限。');
+        }
+      }
+      const targetParent = parentNodeId === undefined ? source.parentNodeId : parentNodeId;
+      // Keep exact no-op updates working for legacy duplicate names; do not rename existing files on upgrade.
+      if ((name ?? source.name) !== source.name || targetParent !== source.parentNodeId) catalog.names.assertAvailable(source.spaceId, targetParent, name ?? source.name, id);
+      const updated = await catalog.nodes.update(principal, id, {
+        ...(name === undefined ? {} : { name }), ...(parentNodeId === undefined ? {} : { parentNodeId }),
+      });
+      if (updated.resource && name !== undefined && updated.name !== source.name) {
+        const record = await options.store.record(updated.resource.id);
+        if (record.kind === 'sheet') await options.rooms().rename(updated.resource.id, request.headers.cookie!, updated.name);
+        else await options.nativeRooms().rename(updated.resource.id, request.headers.cookie!, updated.name);
+      }
+      return updated;
+    }));
     response.json(await item(node));
   });
   router.delete('/nodes/:id', async (request, response) => {

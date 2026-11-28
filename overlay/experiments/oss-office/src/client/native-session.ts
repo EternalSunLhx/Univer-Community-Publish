@@ -11,6 +11,7 @@ function stable(value: unknown): string {
   if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stable((value as Record<string, unknown>)[key])}`).join(',')}}`;
   return JSON.stringify(value);
 }
+const hiddenDocument = () => document.visibilityState === 'hidden';
 
 export function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob), link = document.createElement('a');
@@ -38,10 +39,11 @@ export abstract class NativeSession {
   private retry?: { baseVersion: string; operationId: string; sent: string; generation: number };
   private timer: ReturnType<typeof setTimeout> | undefined;
   private poll: ReturnType<typeof setInterval> | undefined;
+  private polling = false;
   private readonly controls: HTMLElement;
   private readonly menus: EditorMenus;
   private readonly unload = (event: BeforeUnloadEvent) => {
-    if (this.dirty || this.retry || this.busy || this.inFlight) { event.preventDefault(); event.returnValue = ''; }
+    if (this.hasDraft || this.busy || this.inFlight) { event.preventDefault(); event.returnValue = ''; }
   };
   private readonly click = (event: Event) => {
     const action = (event.target as HTMLElement).closest<HTMLElement>('[data-native-action]')?.dataset.nativeAction;
@@ -87,11 +89,13 @@ export abstract class NativeSession {
   protected bindMenuFrame(frame: HTMLIFrameElement) { this.menus.bindFrame(frame); }
   protected abstract mountSnapshot(model: NativeOfficeModel): Promise<void>;
   protected abstract readSnapshot(): NativeOfficeModel;
+  protected async prepareSnapshot() { this.capture(); }
   protected abstract releaseEditor(): void;
   protected abstract exportNative(): Promise<void>;
   abstract importFile(file: File, options?: { confirmReplace?: boolean }): Promise<void>;
   protected get editable() { return this.bootstrap.role === 'editor' && !this.blocked && !this.disposed; }
   private get dirty() { return this.current !== this.baseline; }
+  private get hasDraft() { return this.dirty || this.retry || this.blocked && this.initialized && stable(this.readSnapshot()) !== this.baseline; }
 
   private async load() {
     const content = await requestJson<NativeContent>(`${this.endpoint}/content`);
@@ -155,7 +159,7 @@ export abstract class NativeSession {
         }
       } catch (error) {
         if (error instanceof WorkspaceError && error.status < 500) this.retry = undefined;
-        if (error instanceof WorkspaceError && [401, 403, 409].includes(error.status)) {
+        if (error instanceof WorkspaceError && [401, 403, 404, 409, 410].includes(error.status)) {
           this.blocked = true;
           this.notice(error.status === 409 ? '其他成员已保存了更新版本。你的编辑草稿仍在本页，请先下载草稿，再重新读取服务器版本。' : `${error.message} 未保存的草稿仍在本页。`);
         } else this.notice(`保存失败：${(error as Error).message}。请重试或下载草稿后再离开。`);
@@ -167,17 +171,48 @@ export abstract class NativeSession {
   }
 
   private async pollServer() {
-    if (this.disposed || this.busy || this.inFlight || this.dirty || this.retry || this.blocked || !this.initialized) return;
-    const generation = this.generation;
+    if (hiddenDocument() || this.polling || this.disposed || this.busy || this.inFlight || this.dirty || this.retry || this.blocked || !this.initialized) return;
+    this.polling = true;
+    const generation = this.generation, version = this.version;
     try {
-      const content = await requestJson<NativeContent>(`${this.endpoint}/content`);
-      if (this.disposed || generation !== this.generation || this.dirty || this.inFlight || this.busy) return;
+      const content = await requestJson<NativeContent>(`${this.endpoint}/content`, { signal: AbortSignal.timeout(8000) });
+      if (this.disposed || hiddenDocument() || generation !== this.generation || version !== this.version
+        || this.dirty || this.inFlight || this.busy || this.blocked || this.applying) return;
       if (content.version !== this.version) await this.project(content);
     } catch (error) {
-      if (error instanceof WorkspaceError && [401, 403].includes(error.status)) {
-        this.blocked = true; this.notice(error.message); this.refresh();
+      if (error instanceof WorkspaceError && [401, 403, 404, 410].includes(error.status)) {
+        this.blockAccess(`${error.message} 编辑草稿仍在本页，请先保留草稿。`);
       }
+    } finally { this.polling = false; }
+  }
+
+  blockAccess(message: string) {
+    if (this.disposed) return;
+    this.capture(); this.blocked = true; clearTimeout(this.timer); this.notice(message); this.refresh();
+  }
+
+  accessState() { return this.version; }
+  async revalidateAccess(access: DocumentBootstrap, expectedState?: unknown) {
+    if (this.disposed || !this.initialized) return;
+    this.capture();
+    const pending = this.dirty || this.retry || this.inFlight || this.busy || this.applying;
+    if (access.role !== this.bootstrap.role) {
+      if (pending || this.blocked) {
+        this.blockAccess('文件权限已变化，编辑草稿仍在本页。请先下载草稿，再重新打开文件。'); this.bootstrap.role = access.role; return;
+      }
+      this.bootstrap.role = access.role; this.busy = true; this.refresh();
+      try { await this.project(await requestJson<NativeContent>(`${this.endpoint}/content`, { signal: AbortSignal.timeout(8000) })); }
+      catch (error) { this.blockAccess('文件权限已变化，但未能同步服务器状态。请重新打开文件后继续。'); throw error; }
+      finally { this.busy = false; this.refresh(); }
+      return;
     }
+    if (expectedState !== undefined && expectedState !== this.version) return false;
+    if (this.blocked || this.busy || this.inFlight || this.applying) return;
+    if (this.dirty || this.retry) {
+      if (access.title !== this.bootstrap.title || access.version && access.version !== this.version) this.blockAccess('其他成员已修改文件或名称。你的编辑草稿仍在本页，请先下载草稿，再重新读取服务器版本。');
+      return;
+    }
+    await this.pollServer();
   }
 
   protected async replaceFromImport(file: File, mime: string, options: { confirmReplace?: boolean } = {}) {
@@ -199,12 +234,36 @@ export abstract class NativeSession {
     this.busy = true; this.refresh();
     try { await action(); } finally { this.busy = false; this.refresh(); }
   }
+  /** Catalog renames also advance the native snapshot version. Keep edits and its CAS base together. */
+  async rename(operation: () => Promise<string>): Promise<string> {
+    await this.ready;
+    if (this.busy || !this.editable) throw new Error('当前文件不可重命名或尚在处理其他操作。');
+    this.busy = true; this.refresh();
+    let renamed = false;
+    try {
+      await this.prepareSnapshot();
+      await this.flush();
+      this.applying = true;
+      await operation(); renamed = true;
+      await this.project(await requestJson<NativeContent>(`${this.endpoint}/content`));
+      return this.bootstrap.title;
+    } catch (error) {
+      if (renamed) {
+        this.blocked = true;
+        this.notice('文件已重命名，但未能同步服务器版本。编辑草稿仍在本页，请重新读取服务器版本后继续编辑。');
+      } else if (error instanceof WorkspaceError && [401, 403, 404, 410].includes(error.status)) {
+        this.blocked = true; this.notice(`${error.message} 编辑草稿仍在本页，请先下载草稿再离开。`);
+      }
+      throw error;
+    } finally { this.applying = false; this.busy = false; this.refresh(); }
+  }
   private async action(action: string) {
     if (action === 'save') await this.flush();
     if (action === 'import') this.part<HTMLInputElement>('file').click();
     if (action === 'export') await this.runFileOperation(() => this.exportNative());
     if (action === 'draft') {
       await this.ready;
+      await this.prepareSnapshot();
       const draft = this.readSnapshot();
       downloadBlob(new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' }), `${this.bootstrap.title}-未保存草稿.json`);
     }
@@ -229,7 +288,7 @@ export abstract class NativeSession {
     }
   }
   setTitle(title: string) { this.bootstrap.title = title; if (this.model) this.model.snapshot.title = title; }
-  canLeave() { this.capture(); return !this.dirty && !this.retry && !this.busy && !this.inFlight || confirm('仍有尚未保存的编辑。请先下载草稿或等待保存，继续离开吗？'); }
+  canLeave() { this.capture(); return !this.hasDraft && !this.busy && !this.inFlight || confirm('仍有尚未保存的编辑。请先下载草稿或等待保存，继续离开吗？'); }
   dispose() {
     this.disposed = true; clearTimeout(this.timer); clearInterval(this.poll);
     window.removeEventListener('beforeunload', this.unload); this.controls.removeEventListener('click', this.click);

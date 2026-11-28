@@ -70,6 +70,18 @@ export class PresentationSession extends NativeSession {
     snapshot.title = this.bootstrap.title;
     return { schemaVersion: 1, kind: 'slide', snapshot };
   }
+  protected override async prepareSnapshot() {
+    const current = await this.call('snapshot');
+    if (!current.snapshot) throw new Error('PPT 编辑器未返回当前编辑内容，尚未重命名。');
+    this.latest = structuredClone(current.snapshot);
+    this.capture();
+  }
+  override blockAccess(message: string) {
+    super.blockAccess(message);
+    if (this.frame) void this.call('snapshot').then(current => {
+      if (!this.disposed && current.snapshot) this.latest = structuredClone(current.snapshot);
+    }).catch(() => {});
+  }
   async importFile(file: File, options: { confirmReplace?: boolean } = {}) {
     await this.ready;
     if (!/\.pptx$/iu.test(file.name)) throw new Error('演示文稿编辑器只能导入 PPTX 文件。');

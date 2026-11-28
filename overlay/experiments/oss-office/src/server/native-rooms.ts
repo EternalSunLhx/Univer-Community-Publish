@@ -43,6 +43,10 @@ export class NativeOfficeRooms {
   private closing = false;
   constructor(readonly store: DocumentStore, readonly workspace: OfficeAuthority, private readonly publicOrigin?: string) {}
 
+  private mutate<T>(operation: () => Promise<T>): Promise<T> {
+    return this.workspace.withMutation ? this.workspace.withMutation(operation) : operation();
+  }
+
   private async run<T>(id: string, operation: () => Promise<T>): Promise<T> {
     identifier(id);
     if (this.closing) throw new HttpError(503, 'STOPPING', 'The Office service is stopping.');
@@ -126,15 +130,17 @@ export class NativeOfficeRooms {
   }
 
   async create(cookie: string, input: unknown) {
-    if (!record(input) || (input.kind !== 'doc' && input.kind !== 'slide')) throw invalid('Choose a document or presentation kind.');
-    const kind = input.kind;
-    const created = await this.workspace.create(cookie, input);
-    const access = await this.workspace.access(created.id, cookie, true);
-    if (access.nodeId !== created.nodeId) throw new HttpError(403, 'FORBIDDEN', 'The new document binding is invalid.');
-    const state: NativeState = { schemaVersion: 1, revision: 0, model: createNativeOfficeModel(kind, created.id, access.title) };
-    await this.store.create({ ...created, kind, schemaVersion: 1 }, Buffer.from(canonical(state)));
-    await this.authorize(created.id, cookie);
-    return { ...created, kind };
+    return this.mutate(async () => {
+      if (!record(input) || (input.kind !== 'doc' && input.kind !== 'slide')) throw invalid('Choose a document or presentation kind.');
+      const kind = input.kind;
+      const created = await this.workspace.create(cookie, input);
+      const access = await this.workspace.access(created.id, cookie, true);
+      if (access.nodeId !== created.nodeId) throw new HttpError(403, 'FORBIDDEN', 'The new document binding is invalid.');
+      const state: NativeState = { schemaVersion: 1, revision: 0, model: createNativeOfficeModel(kind, created.id, access.title) };
+      await this.store.create({ ...created, kind, schemaVersion: 1 }, Buffer.from(canonical(state)));
+      await this.authorize(created.id, cookie);
+      return { ...created, kind };
+    });
   }
 
   async bootstrap(id: string, cookie: string) {
@@ -158,7 +164,7 @@ export class NativeOfficeRooms {
       || typeof input.baseVersion !== 'string' || !versionPattern.test(input.baseVersion)
       || typeof input.operationId !== 'string' || !operationPattern.test(input.operationId)) throw invalid('A checked Office snapshot revision is required.');
     const { baseVersion, operationId } = input;
-    return this.run(id, async () => {
+    return this.mutate(() => this.run(id, async () => {
       const access = await this.authorize(id, cookie, true);
       const current = await this.read(id, cookie, access);
       const model = await this.normalize(id, cookie, access, input.model);
@@ -174,7 +180,7 @@ export class NativeOfficeRooms {
       await this.authorize(id, cookie, true);
       await this.store.saveNative(id, Buffer.from(canonical(next)));
       return this.reply(id, cookie, next);
-    });
+    }));
   }
 
   replace(id: string, cookie: string, model: NativeOfficeModel, baseVersion: string) {
@@ -182,7 +188,7 @@ export class NativeOfficeRooms {
   }
 
   async rename(id: string, cookie: string, name: string): Promise<void> {
-    await this.run(id, async () => {
+    await this.mutate(() => this.run(id, async () => {
       const access = await this.authorize(id, cookie, true);
       if (access.title !== name) throw invalid('File names are controlled by the catalog.');
       const current = await this.read(id, cookie, access);
@@ -191,7 +197,7 @@ export class NativeOfficeRooms {
       await this.authorize(id, cookie, true);
       await this.store.saveNative(id, Buffer.from(canonical({ schemaVersion: 1, revision: current.revision + 1, model })));
       await this.authorize(id, cookie, true);
-    });
+    }));
   }
 
   async close(): Promise<void> { this.closing = true; await Promise.all([...this.queues.values()]); }

@@ -6,12 +6,17 @@ export interface EditorHandle {
   dispose(): void; canLeave(): boolean;
   importFile?(file: File, options?: { confirmReplace?: boolean }): Promise<void>;
   setTitle?(name: string): void;
+  rename?(operation: () => Promise<string>): Promise<string>;
+  accessState?(): unknown;
+  revalidateAccess?(bootstrap: DocumentBootstrap, expectedState?: unknown): boolean | void | Promise<boolean | void>;
+  blockAccess?(message: string): void;
 }
 export interface WorkbenchOptions {
   fetcher?: typeof fetch;
   mountEditor?: (container: HTMLElement, bootstrap: DocumentBootstrap, changed: (name: string) => void) => EditorHandle | Promise<EditorHandle>;
 }
 interface Route { space?: string; folder?: string; document?: string; view?: 'shared' | 'trash' }
+interface TrashItem { id: string; root: { name: string }; trashedAt: string; nodeCount: number; capabilities: { restore: boolean } }
 const emptySession: WorkspaceSession = { authenticated: false, passwordAuthEnabled: false, gitlabOAuthEnabled: false };
 const symbols = { folder: '▰', sheet: '▦', doc: 'W', slide: 'P', home: '⌂', shared: '♧', trash: '♲' };
 
@@ -45,6 +50,15 @@ export class Workbench {
   private importing = false;
   private routeVersion = 0;
   private search = '';
+  private listingUnavailable = false;
+  private trashItems: TrashItem[] = [];
+  private disposed = false;
+  private readonly refreshTimer: ReturnType<typeof setInterval>;
+  private refreshController?: AbortController;
+  private readonly visibility = () => {
+    if (document.visibilityState !== 'hidden') void this.revalidate();
+    else { this.refreshController?.abort(); this.refreshController = undefined; }
+  };
   private readonly fetcher;
   private readonly dialogs;
   private readonly beforeUnload = (event: BeforeUnloadEvent) => {
@@ -61,6 +75,8 @@ export class Workbench {
     this.dialogs = new WorkspaceDialogs(this.fetcher, (message) => this.notify(message));
     window.addEventListener('popstate', this.popstate);
     window.addEventListener('beforeunload', this.beforeUnload);
+    document.addEventListener('visibilitychange', this.visibility);
+    this.refreshTimer = setInterval(() => { void this.revalidate(); }, 3000);
   }
 
   private request<T>(path: string, init?: RequestInit) { return requestJson<T>(path, init, this.fetcher); }
@@ -110,7 +126,7 @@ export class Workbench {
       <a class="workspace-nav trash-nav" href="/?view=trash" data-nav data-view="trash"><span>${symbols.trash}</span>回收站</a></nav><div class="sidebar-footer">文件与团队协作</div></aside>
       <div class="workspace-body"><header class="workspace-topbar"><button class="ws-icon-button mobile-sidebar-toggle" data-action="toggle-sidebar" aria-label="展开导航">☰</button><nav class="workspace-breadcrumbs" data-part="breadcrumbs" aria-label="文件路径"></nav>
       <details class="account-menu"><summary><span class="avatar">${html(user.displayName.slice(0, 1))}</span><span class="account-label">${html(user.displayName)}</span><span>⌄</span></summary><div class="account-popup"><b>${html(user.displayName)}</b><small>@${html(user.username)}</small><button data-action="account" aria-label="个人设置">个人设置</button><button data-action="logout" aria-label="退出登录">退出登录</button></div></details></header>
-      <div class="workspace-toast" data-part="toast" role="status" hidden></div><main class="workspace-content" data-part="content"></main></div></div>`;
+      <div class="workspace-toast" data-part="toast" role="status" hidden></div><div class="workspace-toast" data-part="live-status" role="status" aria-live="polite" hidden></div><main class="workspace-content" data-part="content"></main></div></div>`;
     this.renderSpaces();
     this.root.addEventListener('click', this.onClick);
     this.root.addEventListener('input', this.onInput);
@@ -154,8 +170,9 @@ export class Workbench {
   }
 
   private async openRoute(route: Route) {
+    this.refreshController?.abort(); this.refreshController = undefined;
     const generation = ++this.routeVersion;
-    this.editor?.dispose(); this.editor = null; this.currentNode = null; this.route = route; this.search = '';
+    this.editor?.dispose(); this.editor = null; this.currentNode = null; this.route = route; this.search = ''; this.listingUnavailable = false;
     this.part('sidebar').classList.remove('mobile-open');
     this.part('content').innerHTML = '<div class="content-loading" role="status">正在打开…</div>';
     this.updateNavigation();
@@ -194,7 +211,92 @@ export class Workbench {
     this.part('breadcrumbs').innerHTML = `<a href="${routeHref(this.route.view === 'shared' ? { view: 'shared' } : { space: this.route.space })}" data-nav>${html(title)}</a>${crumbs}`;
     this.part('content').innerHTML = `<section class="file-browser"><div class="page-heading"><div><h1>${html(this.page.breadcrumbs.at(-1)?.name ?? title)}</h1><p class="ws-muted">${this.route.view === 'shared' ? '与你共享的文件和文件夹' : '管理文件，与同事共同编辑'}</p></div><div class="heading-actions">${space?.type === 'team' ? '<button class="ws-button" data-action="team-members">团队成员</button>' : ''}<button class="ws-icon-button" data-action="refresh" aria-label="刷新文件列表" title="刷新">↻</button>${this.page.canCreate ? `<button class="ws-button" data-action="import-office" aria-label="导入 Office 文件">导入文件</button><input data-office-import type="file" accept=".xlsx,.docx,.pptx" hidden><details class="new-menu"><summary class="ws-button primary">＋ 新建</summary><div>${(Object.keys(OFFICE_FORMATS) as OfficeKind[]).map(kind => `<button data-action="create-${kind}" aria-label="新建${OFFICE_FORMATS[kind].label}">${OFFICE_FORMATS[kind].label}</button>`).join('')}<button data-action="create-folder" aria-label="新建文件夹">文件夹</button></div></details>` : ''}</div></div>
       <div class="file-card"><div class="file-card-toolbar"><label class="file-search"><span>⌕</span><input class="ws-input" data-file-search placeholder="搜索当前文件夹" aria-label="搜索文件"></label><span class="ws-muted" data-part="file-count"></span></div><div class="file-table-heading"><span>名称</span><span>访问权限</span><span>修改时间</span><span class="visually-hidden">操作</span></div><div data-part="rows" class="file-table" role="list"></div></div></section>`;
+    this.part('content').querySelector<HTMLInputElement>('[data-file-search]')!.value = this.search;
     this.renderRows();
+  }
+
+  private liveStatus(message?: string) {
+    const target = this.root.querySelector<HTMLElement>('[data-part="live-status"]');
+    if (target) { target.hidden = !message; target.textContent = message ?? ''; }
+  }
+
+  /** Revalidate metadata without navigating or discarding a mounted editor or local draft. */
+  private async revalidate() {
+    if (this.disposed || !this.session.authenticated || document.visibilityState === 'hidden' || this.refreshController
+      || this.importing || !this.root.querySelector('.workspace-app') || this.root.querySelector('.content-loading')) return;
+    const controller = new AbortController(); this.refreshController = controller;
+    const generation = this.routeVersion, route = { ...this.route }, editor = this.editor;
+    const current = () => !this.disposed && !controller.signal.aborted && generation === this.routeVersion && editor === this.editor;
+    const request = <T>(path: string) => this.request<T>(path, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) });
+    try {
+      if (route.document) {
+        if (!editor) return;
+        const state = editor.accessState?.();
+        const access = await request<DocumentBootstrap>(`/poc/api/documents/${encodeURIComponent(route.document)}`);
+        if (!current()) return;
+        if (await editor.revalidateAccess?.(access, state) === false) return;
+        if (!current()) return;
+        const node: NodeItem = access.node ?? { id: access.nodeId ?? route.document, name: access.title, kind: access.kind ?? 'sheet',
+          documentId: route.document, spaceId: access.spaceId ?? this.currentNode?.spaceId ?? '', parentId: access.parentId ?? null,
+          updatedAt: '', role: access.role, canRename: access.canRename, canManage: access.canManage };
+        if (this.currentNode) Object.assign(this.currentNode, node); else this.currentNode = node;
+        this.route.space = node.spaceId;
+        this.part('document-title').textContent = access.title;
+        this.part('document-crumb').textContent = access.title;
+        document.title = `${access.title} · OfficeLab`;
+        const heading = this.root.querySelector<HTMLElement>('.document-heading')!;
+        heading.querySelector<HTMLAnchorElement>('[aria-label="返回文件列表"]')!.href = routeHref({ space: node.spaceId, ...(node.parentId ? { folder: node.parentId } : {}) });
+        heading.querySelector('.role-badge')!.textContent = roleLabel(access.role);
+        const rename = heading.querySelector<HTMLButtonElement>('[data-action="rename-current"]');
+        if (!node.canRename) rename?.remove();
+        else if (!rename) { const button = document.createElement('button'); button.className = 'ws-button subtle'; button.dataset.action = 'rename-current'; button.textContent = '重命名'; heading.querySelector('[data-action="share-current"]')!.before(button); }
+        this.updateNavigation(); this.liveStatus();
+        return;
+      }
+      let path: string;
+      if (route.view === 'shared') path = '/api/shared';
+      else if (route.view === 'trash') { if (!route.space) return; path = `/api/spaces/${encodeURIComponent(route.space)}/trash`; }
+      else {
+        if (!route.space) return;
+        const query = new URLSearchParams({ spaceId: route.space }); if (route.folder) query.set('parentId', route.folder);
+        path = `/api/nodes?${query}`;
+      }
+      const [data, spaces] = await Promise.all([request<NodePage>(path), request<{ spaces: SpaceItem[] }>('/api/spaces')]);
+      if (!current()) return;
+      this.liveStatus();
+      // A background refresh must not dismiss a menu or a dialog the user is working in.
+      if (document.querySelector('dialog[open]') || this.root.querySelector('details[open]')) return;
+      if (JSON.stringify(spaces.spaces) !== JSON.stringify(this.spaces)) { this.spaces = spaces.spaces; this.renderSpaces(); this.updateNavigation(); }
+      if (route.view === 'trash') {
+        const items = data.items as unknown as TrashItem[];
+        if (this.listingUnavailable || JSON.stringify(items) !== JSON.stringify(this.trashItems)) { this.trashItems = items; this.renderTrash(); this.listingUnavailable = false; }
+        return;
+      }
+      const page: NodePage = route.view === 'shared' ? { items: data.items, breadcrumbs: [], canCreate: false } : data;
+      if (!this.listingUnavailable && JSON.stringify(page) === JSON.stringify(this.page)) return;
+      this.listingUnavailable = false;
+      const input = this.root.querySelector<HTMLInputElement>('[data-file-search]');
+      const focused = document.activeElement === input, start = input?.selectionStart, end = input?.selectionEnd;
+      this.page = page; this.renderBrowser(route.view === 'shared' ? '共享给我' : this.spaceName(route.space)); this.updateNavigation();
+      if (focused) {
+        const next = this.root.querySelector<HTMLInputElement>('[data-file-search]')!; next.focus({ preventScroll: true });
+        if (start !== null && start !== undefined && end !== null && end !== undefined) next.setSelectionRange(start, end);
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error instanceof WorkspaceError && [401, 403, 404, 410].includes(error.status)) {
+        const message = error.status === 401 ? '登录已失效。请保留编辑草稿，重新登录后再打开文件。'
+          : route.document ? '文件已被删除、移动到无权访问的位置，或权限已撤销。编辑草稿仍在本页，请先保留草稿。'
+            : '当前目录已被删除或权限已变化，请返回文件列表。';
+        editor?.blockAccess?.(message);
+        if (!route.document) {
+          this.page = { items: [], breadcrumbs: [], canCreate: false }; this.listingUnavailable = true;
+          this.part('content').innerHTML = `<div class="empty-state"><h2>当前目录不可访问</h2><p>${html(message)}</p><a class="ws-button" href="/" data-nav>返回我的文件</a></div>`;
+        }
+        this.root.querySelectorAll<HTMLButtonElement>('[data-action="rename-current"],[data-action="share-current"]').forEach(button => { button.disabled = true; });
+        this.liveStatus(message);
+      } else this.liveStatus('暂时无法确认最新文件和权限，正在重试。未确认的编辑请保留在本页。');
+    } finally { if (this.refreshController === controller) this.refreshController = undefined; }
   }
 
   private renderRows() {
@@ -266,11 +368,13 @@ export class Workbench {
     const spaceId = this.route.space ?? this.spaces[0]?.id;
     if (!spaceId) { this.page = { items: [], breadcrumbs: [], canCreate: false }; this.renderBrowser('回收站'); return; }
     this.route.space = spaceId;
-    type TrashItem = { id: string; root: { name: string }; trashedAt: string; nodeCount: number; capabilities: { restore: boolean } };
     const data = await this.request<{ items: TrashItem[] }>(`/api/spaces/${encodeURIComponent(spaceId)}/trash`);
     if (generation !== this.routeVersion) return;
-    this.part('breadcrumbs').textContent = `${this.spaceName(spaceId)} / 回收站`;
-    this.part('content').innerHTML = `<section class="file-browser"><div class="page-heading"><div><h1>回收站</h1><p class="ws-muted">恢复文件后将回到原来的位置。</p></div></div><div class="file-card">${data.items.length ? data.items.map((item) => `<div class="trash-row"><span>${html(item.root.name)} <small class="ws-muted">${item.nodeCount} 个项目</small></span><span class="ws-muted">${html(date(item.trashedAt))}</span><button class="ws-button" data-action="restore-trash" data-node="${html(item.id)}" ${item.capabilities.restore ? '' : 'disabled'}>恢复</button></div>`).join('') : '<div class="empty-state"><h2>回收站是空的</h2></div>'}</div></section>`;
+    this.trashItems = data.items; this.renderTrash();
+  }
+  private renderTrash() {
+    this.part('breadcrumbs').textContent = `${this.spaceName(this.route.space)} / 回收站`;
+    this.part('content').innerHTML = `<section class="file-browser"><div class="page-heading"><div><h1>回收站</h1><p class="ws-muted">恢复文件后将回到原来的位置。</p></div></div><div class="file-card">${this.trashItems.length ? this.trashItems.map((item) => `<div class="trash-row"><span>${html(item.root.name)} <small class="ws-muted">${item.nodeCount} 个项目</small></span><span class="ws-muted">${html(date(item.trashedAt))}</span><button class="ws-button" data-action="restore-trash" data-node="${html(item.id)}" ${item.capabilities.restore ? '' : 'disabled'}>恢复</button></div>`).join('') : '<div class="empty-state"><h2>回收站是空的</h2></div>'}</div></section>`;
   }
 
   private async action(action: string, nodeId?: string) {
@@ -302,9 +406,17 @@ export class Workbench {
     const node = action.endsWith('current') ? this.currentNode : this.page.items.find((item) => item.id === nodeId);
     if (!node) return;
     if (action.startsWith('share-')) { await this.dialogs.share(node, this.spaces); return; }
-    if (action.startsWith('rename-')) { await this.dialogs.name('重命名', node.name, async (name) => {
-      await this.request(`/api/nodes/${encodeURIComponent(node.id)}`, { method: 'PATCH', ...jsonBody({ name }) });
-      if (!this.route.document) await this.openRoute(this.route); else { node.name = name; this.part('document-title').textContent = name; this.part('document-crumb').textContent = name; this.editor?.setTitle?.(name); document.title = `${name} · OfficeLab`; }
+    if (action.startsWith('rename-')) { const editor = this.editor, documentId = this.route.document, generation = this.routeVersion;
+    await this.dialogs.name('重命名', node.name, async (name) => {
+      this.refreshController?.abort(); this.refreshController = undefined;
+      const rename = async () => (await this.request<NodeItem>(`/api/nodes/${encodeURIComponent(node.id)}`, { method: 'PATCH', ...jsonBody({ name }) })).name;
+      const actualName = documentId && editor?.rename ? await editor.rename(rename) : await rename();
+      if (generation !== this.routeVersion || documentId && editor !== this.editor) return;
+      if (!documentId) await this.openRoute(this.route); else {
+        node.name = actualName; this.part('document-title').textContent = actualName; this.part('document-crumb').textContent = actualName;
+        if (!editor?.rename) editor?.setTitle?.(actualName);
+        document.title = `${actualName} · OfficeLab`;
+      }
     }); return; }
     if (action === 'delete-node' && confirm(`将“${node.name}”移到回收站？`)) {
       await this.request(`/api/nodes/${encodeURIComponent(node.id)}`, { method: 'DELETE' }); await this.openRoute(this.route); this.notify('已移到回收站。');
@@ -324,6 +436,8 @@ export class Workbench {
   private notify(message: string) { const toast = this.root.querySelector<HTMLElement>('[data-part="toast"]'); if (toast) { toast.textContent = message; toast.hidden = false; } }
 
   dispose() {
+    this.disposed = true; clearInterval(this.refreshTimer); this.refreshController?.abort(); this.refreshController = undefined;
+    document.removeEventListener('visibilitychange', this.visibility);
     this.routeVersion++; this.editor?.dispose(); this.editor = null;
     this.root.removeEventListener('click', this.onClick); this.root.removeEventListener('input', this.onInput);
     this.root.removeEventListener('change', this.onChange);

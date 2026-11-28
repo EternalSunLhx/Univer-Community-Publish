@@ -61,7 +61,7 @@ export class RoomSync {
   constructor(
     readonly doc: Y.Doc,
     private readonly url: string,
-    private readonly role: 'viewer' | 'editor',
+    private role: 'viewer' | 'editor',
     private readonly cacheKey: string,
     private readonly onStatus: (status: SyncStatus) => void,
   ) {
@@ -90,6 +90,22 @@ export class RoomSync {
 
   start() { this.connect(); }
 
+  setRole(role: 'viewer' | 'editor') {
+    if (this.disposed || this.terminal || role === this.role) return;
+    if (this.pending.size || this.atomicPending) throw new Error('尚有未确认编辑，请先保留草稿并重新打开文件。');
+    this.role = role; this.ready = false; this.synced = false;
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    const socket = this.socket; this.socket = null; socket?.close(); this.connect();
+  }
+
+  block(message: string, draft?: string) {
+    if (this.disposed || this.terminal) return;
+    this.terminal = true; this.synced = false; this.terminalReason = message;
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this.preserveRejectedDraft(draft);
+    const socket = this.socket; this.socket = null; this.report(message); socket?.close();
+  }
+
   private persistCache() {
     if (this.role !== 'editor') return;
     try {
@@ -100,6 +116,7 @@ export class RoomSync {
   }
 
   private onUpdate = (update: Uint8Array, origin: unknown) => {
+    if (this.disposed || this.terminal) return;
     if (origin === SERVER_ORIGIN || origin === CACHE_ORIGIN || this.role !== 'editor'
       || origin instanceof LocalEditOrigin && origin.operationId) { this.persistCache(); return; }
     const id = newId();
@@ -131,6 +148,7 @@ export class RoomSync {
         signal: AbortSignal.timeout(30_000) });
       const result = await response.json() as { data?: string; version?: string; epoch?: number; error?: { message?: string } };
       if (!response.ok || !result.data || !result.version) throw new Error(result.error?.message ?? '此操作未能保存，请重试。');
+      if (this.disposed || this.terminal) return;
       if (!own.applied) {
         // A reconnect may already have installed this commit and later server edits.
         if (this.version === input.baseVersion) this.version = result.version;
@@ -166,9 +184,9 @@ export class RoomSync {
     catch { this.cacheAvailable = false; }
   }
 
-  private preserveRejectedDraft() {
+  private preserveRejectedDraft(draft?: string) {
     try {
-      this.recovery = this.protectedRecovery ?? JSON.stringify(readDocument(this.doc), null, 2);
+      this.recovery = draft ?? this.protectedRecovery ?? JSON.stringify(readDocument(this.doc), null, 2);
       // Free the stale cache before persisting the larger readable recovery document.
       localStorage.removeItem(this.cacheKey);
       localStorage.removeItem(`${this.cacheKey}:pending-recovery`);

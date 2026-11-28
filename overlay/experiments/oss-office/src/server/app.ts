@@ -31,6 +31,7 @@ export async function createPocServer(config: ServerConfig, options: {
   login.searchParams.set('returnTo', '/home');
   const workspaceLoginUrl = options.loginUrl ?? login.toString();
   const workspace = options.authority;
+  const mutate = <T>(operation: () => Promise<T>): Promise<T> => workspace.withMutation ? workspace.withMutation(operation) : operation();
   const store = options.store ?? new DocumentStore(config.dataDirectory);
   if (!options.store) await store.initialize();
   const rooms = new Rooms(store, workspace);
@@ -107,10 +108,13 @@ export async function createPocServer(config: ServerConfig, options: {
   app.post('/poc/api/documents/:id/assets', express.raw({ type: () => true, limit: MAX_ASSET_BYTES }), async (request, response) => {
     requireWriteOrigin(request);
     const id = identifier(request.params.id);
-    await rooms.authorize(id, cookie(request), true);
-    if (!Buffer.isBuffer(request.body)) throw invalid('An image file is required.');
-    const asset = await store.writeAsset(id, request.body, request.get('content-type') ?? '');
-    await rooms.authorize(id, cookie(request), true);
+    const asset = await mutate(async () => {
+      await rooms.authorize(id, cookie(request), true);
+      if (!Buffer.isBuffer(request.body)) throw invalid('An image file is required.');
+      const asset = await store.writeAsset(id, request.body, request.get('content-type') ?? '');
+      await rooms.authorize(id, cookie(request), true);
+      return asset;
+    });
     response.status(201).json(asset);
   });
   app.get('/poc/api/documents/:id/assets/:assetId', async (request, response) => {
@@ -135,41 +139,43 @@ export async function createPocServer(config: ServerConfig, options: {
 
   app.post('/poc/api/documents/:id/import', express.raw({ type: () => true, limit: '25mb' }), async (request, response) => {
     requireWriteOrigin(request);
-    const id = identifier(request.params.id);
-    const sessionCookie = cookie(request);
-    const documentKind = await kind(id, sessionCookie, true);
-    if (documentKind === 'slide') throw new HttpError(422, 'CLIENT_CONVERSION_REQUIRED', '请在演示文稿编辑器中导入 PPTX，浏览器会先进行文件校验。');
-    if (documentKind === 'doc') {
-      if (!Buffer.isBuffer(request.body) || request.get('content-type')?.split(';')[0] !== DOCX_TYPE) throw invalid('A DOCX file is required.');
-      const baseVersion = request.get('x-office-base-version');
-      if (!baseVersion || !/^[a-f0-9]{64}$/u.test(baseVersion)) throw invalid('X-Office-Base-Version must identify the saved document being replaced.');
-      const current = await nativeRooms.snapshot(id, sessionCookie);
-      if (current.version !== baseVersion) throw new HttpError(409, 'DOCUMENT_CHANGED', '文件已被其他成员修改，请保留当前内容并重新确认导入。');
-      const access = await nativeRooms.authorize(id, sessionCookie, true);
-      const model = await importDocx(request.body, { documentId: id, title: access.title,
+    await mutate(async () => {
+      const id = identifier(request.params.id);
+      const sessionCookie = cookie(request);
+      const documentKind = await kind(id, sessionCookie, true);
+      if (documentKind === 'slide') throw new HttpError(422, 'CLIENT_CONVERSION_REQUIRED', '请在演示文稿编辑器中导入 PPTX，浏览器会先进行文件校验。');
+      if (documentKind === 'doc') {
+        if (!Buffer.isBuffer(request.body) || request.get('content-type')?.split(';')[0] !== DOCX_TYPE) throw invalid('A DOCX file is required.');
+        const baseVersion = request.get('x-office-base-version');
+        if (!baseVersion || !/^[a-f0-9]{64}$/u.test(baseVersion)) throw invalid('X-Office-Base-Version must identify the saved document being replaced.');
+        const current = await nativeRooms.snapshot(id, sessionCookie);
+        if (current.version !== baseVersion) throw new HttpError(409, 'DOCUMENT_CHANGED', '文件已被其他成员修改，请保留当前内容并重新确认导入。');
+        const access = await nativeRooms.authorize(id, sessionCookie, true);
+        const model = await importDocx(request.body, { documentId: id, title: access.title,
+          writeAsset: async (bytes, metadata) => {
+            await nativeRooms.authorize(id, sessionCookie, true);
+            const asset = await store.writeAsset(id, bytes, metadata.mimeType);
+            await nativeRooms.authorize(id, sessionCookie, true);
+            return { assetId: asset.id, url: asset.url };
+          },
+        });
+        const saved = await nativeRooms.replace(id, sessionCookie, model, baseVersion);
+        response.json({ ...saved, warnings: [] });
+        return;
+      }
+      if (!Buffer.isBuffer(request.body) || request.get('content-type')?.split(';')[0] !== XLSX_TYPE) throw invalid('An XLSX file is required.');
+      if (request.body.byteLength > 20 * 1024 * 1024) throw new HttpError(413, 'INVALID_BODY', 'XLSX imports are limited to 20 MiB.');
+      const { version } = await rooms.snapshot(id, sessionCookie);
+      const model = await importXlsx(request.body, {
         writeAsset: async (bytes, metadata) => {
-          await nativeRooms.authorize(id, sessionCookie, true);
+          await rooms.authorize(id, sessionCookie, true);
           const asset = await store.writeAsset(id, bytes, metadata.mimeType);
-          await nativeRooms.authorize(id, sessionCookie, true);
           return { assetId: asset.id, url: asset.url };
         },
       });
-      const saved = await nativeRooms.replace(id, sessionCookie, model, baseVersion);
-      response.json({ ...saved, warnings: [] });
-      return;
-    }
-    if (!Buffer.isBuffer(request.body) || request.get('content-type')?.split(';')[0] !== XLSX_TYPE) throw invalid('An XLSX file is required.');
-    if (request.body.byteLength > 20 * 1024 * 1024) throw new HttpError(413, 'INVALID_BODY', 'XLSX imports are limited to 20 MiB.');
-    const { version } = await rooms.snapshot(id, sessionCookie);
-    const model = await importXlsx(request.body, {
-      writeAsset: async (bytes, metadata) => {
-        await rooms.authorize(id, sessionCookie, true);
-        const asset = await store.writeAsset(id, bytes, metadata.mimeType);
-        return { assetId: asset.id, url: asset.url };
-      },
+      const committedVersion = await rooms.replace(id, sessionCookie, model, version);
+      response.json({ version: committedVersion, warnings: [] });
     });
-    const committedVersion = await rooms.replace(id, sessionCookie, model, version);
-    response.json({ version: committedVersion, warnings: [] });
   });
   app.get('/poc/api/documents/:id/export', async (request, response) => {
     const id = identifier(request.params.id);
