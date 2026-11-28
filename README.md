@@ -1,8 +1,8 @@
-# Univer Community：群晖开源在线表格工作台
+# Univer Community：群晖开源在线 Office 工作台
 
-面向群晖的开源 Office 工作台维护与发布仓库。基于官方 Workspace 的账号、文件与权限代码，加上社区编辑器和本仓库适配层，提供 GitLab 登录、SQLite 用户与空间、分享权限、Yjs 协同、XLSX 导入导出，以及单元格图片。项目由社区维护，不是 Univer 官方发行版。
+面向群晖的开源 Office 工作台维护与发布仓库。基于官方 Workspace 的账号、文件与权限代码，接入 Univer Sheets、Univer Docs 和 PPTist，提供 Excel、Word、PPT 三类文件的新建、编辑、保存以及 `.xlsx`、`.docx`、`.pptx` 导入导出。共用 GitLab 登录、SQLite 用户与空间、分享权限。项目由社区维护，不是 Univer 官方发行版。
 
-可以理解为“文件工作台 + 在线表格编辑器”：浏览器登录后管理文件夹、个人空间和团队空间，给同事授予只读或编辑权限，再共同编辑表格。账号和权限由本应用管理，不需要接入 FileBrowser，也不需要部署 ONLYOFFICE。
+浏览器登录后可管理文件夹、个人空间和团队空间，给同事授予只读或编辑权限，再打开对应的编辑器。账号和权限由本应用管理，不需要接入 FileBrowser，也不需要部署 ONLYOFFICE。旧版镜像仅支持表格；三类编辑器以包含本次适配的新发行版为准。
 
 ## 与官方项目是什么关系
 
@@ -10,9 +10,12 @@
 | --- | --- |
 | 官方 [Univer Workspace](https://github.com/dream-num/univer-workspace) | 选取开源账号、SQLite、空间、目录与权限代码，并应用显式兼容补丁 |
 | 官方 [Univer](https://github.com/dream-num/univer) | 使用社区 SDK、绿色多行 grid Ribbon 和公开功能预设 |
-| 本仓库适配层 | 接入 GitLab、Yjs 协同、持久化、XLSX 转换与单元格图片，提供群晖镜像发布流程 |
+| [PPTist](https://github.com/pipipi-pikachu/PPTist) | 独立的开源演示编辑器、放映与可编辑 PPTX 转换，使用 AGPL-3.0 |
+| 本仓库适配层 | 接入 GitLab、Yjs 协同、文档版本保存、OOXML 转换与图片，提供群晖镜像发布流程 |
 
-协同使用 **Yjs + 本应用的版本化提交服务**；文件转换使用 **ExcelJS + fflate + fast-xml-parser + OOXML 适配代码**。这些是本项目采用的开源替代组件。
+Excel 协同使用 **Yjs + 本应用的版本化提交服务**，XLSX 转换使用 **ExcelJS + fflate + fast-xml-parser + OOXML 适配代码**。Word 使用 Univer Docs 开源预设与本项目的 DOCX 转换；PPT 使用 PPTist、pptxtojson 与 PptxGenJS。
+
+Word/PPT 采用整份文档的版本比较保存。保存期间继续输入会排队提交；同时修改同一文件会提示版本冲突并保留本页草稿，需下载草稿或重新读取后处理。它们暂未接入逐字实时协同合并，Excel 继续使用原有 Yjs 通道。现有表格、账号、空间与分享数据保持兼容。
 
 应用不依赖商业 SDK，不需要填写商业 License。构建检查拒绝商业 SDK、Univer CLI SDK 和 labs 包进入运行依赖或应用产物。它采用官方开源代码和公开 API，但不等于完整复制官方 Workspace 全部产品功能。
 
@@ -24,10 +27,12 @@
 | 文件工作台 | 文件夹、个人/团队空间、重命名、回收站与恢复、只读/编辑分享权限 |
 | 表格编辑 | 多工作表、文字/数字/公式、常见格式、行列操作、合并、冻结和隐藏 |
 | 开源功能预设 | 条件格式、筛选、排序、数据验证、超链接、查找替换、备注、表格、讨论批注 |
-| 协同与保存 | 多浏览器同步，服务端持久化确认后显示已同步；结构等操作冲突时明确提示重试 |
-| 文件与图片 | `.xlsx` 导入/导出；上传或粘贴 PNG/JPEG/GIF，可选单元格图片或浮动图片 |
+| Word 编辑 | 文字、常见字体格式、段落、列表、普通表格和行内图片；DOCX 导入/导出 |
+| PPT 编辑 | 幻灯片、文字、图片、形状、表格、图表与放映；PPTX 导入/可编辑导出 |
+| 协同与保存 | Excel 多浏览器同步；Word/PPT 自动保存及版本冲突保护；服务端确认后显示已保存 |
+| 文件与图片 | `.xlsx` / `.docx` / `.pptx` 导入/导出；Excel 独有单元格/浮动图片菜单，Word/PPT 使用自身图片入口 |
 
-具体兼容形态以该版本的适配和验证记录为准。当前主要面向在线表格；没有把 Word、PPT、宏、图表、透视表或所有高级 Excel 对象都接入。详见下方[支持边界](#支持边界)。
+具体兼容形态以该版本的适配和验证记录为准。复杂 Office 文件可能包含未支持的对象或出现排版差异；请先用实际文件验证。详见下方[支持边界](#支持边界)。
 
 ## 群晖部署：先导入镜像，再创建项目
 
@@ -51,7 +56,7 @@ sudo chmod 700 /volume1/docker/univer-community/data
 
 发行标识采用**北京时间（UTC+8）的构建日期和时间**，格式为 `YYYYMMDD-HHmm`，例如 `20261128-0834`。Release 标题显示为 `Univer Community 20261128-0834`，实际 Git 标签为 `univer-community-20261128-0834`。时间精确到分钟，用来区分同一天的多次构建，不带构建序号。
 
-手动上传的附件只有两个：离线 `.tar` 镜像包和 `SHA256SUMS` 校验文件。从同一个 Release 下载两个文件，放在同一目录。`SHA256SUMS` 只包含该镜像包的一行 SHA-256；13 个上游组件各自的版本、真实镜像标签、摘要及验证结果直接列在 Release 正文。离线包文件名采用：
+手动上传的附件只有两个：离线 `.tar` 镜像包和 `SHA256SUMS` 校验文件。从同一个 Release 下载两个文件，放在同一目录。`SHA256SUMS` 只包含该镜像包的一行 SHA-256；上游组件各自的版本、真实镜像标签、摘要及验证结果直接列在 Release 正文。离线包文件名采用：
 
 ```text
 univer-community-YYYYMMDD-HHmm-linux-amd64.tar
@@ -164,7 +169,9 @@ sudo docker compose -f compose.yaml logs --tail=100 office-univer
 
 ### 7. 验证一次完整文档流程
 
-新建表格，输入文字和数字，等状态显示服务端已同步；用第二个浏览器或账户验证协同与分享权限；分别插入单元格图片和浮动图片；导出 XLSX，再重新打开或导入检查内容。最后重启容器，确认文件和权限仍在。涉及复杂格式时，用自己的工作样例验证后再投入使用。
+分别新建 Excel、Word、PPT，编辑后等待显示“已保存”，返回文件列表再重新打开。导入实际 XLSX、DOCX、PPTX，修改后导出，并用桌面 Office 检查内容和排版。Excel 另测试单元格图片、浮动图片和双浏览器协同；Word/PPT 用双浏览器测试并发修改的冲突提示。用另一账号验证只读和编辑分享，最后重启容器确认文件、图片和权限仍在。
+
+PPT 编辑器的“源码 / AGPL-3.0”入口提供运行版本的对应源码；部署产物内同时包含 `/presentation/source.tar.gz` 和 `/presentation/LICENSE.txt`，无需额外联网下载。PPTist 及其适配按 AGPL-3.0 提供，其他组件各自保留原许可证。
 
 升级前**停服务并完整备份 data 目录**，再导入新镜像、更新版本标签并启动。回退时同时恢复旧镜像和与之匹配的数据备份，不能只换回镜像。具体操作见 [部署、备份与回退](docs/deployment.md)。
 
@@ -175,7 +182,7 @@ sudo docker compose -f compose.yaml logs --tail=100 office-univer
 
 ## 自动更新与发布
 
-[release-config.json](release-config.json) 维护以下 **13 个官方发布源**：
+[release-config.json](release-config.json) 维护以下 **15 个官方来源**：
 
 | 官方仓库 | 在本项目中的作用 |
 | --- | --- |
@@ -192,10 +199,12 @@ sudo docker compose -f compose.yaml logs --tail=100 office-univer
 | [prometheus/client_js](https://github.com/prometheus/client_js) | 运行指标 |
 | [react/react](https://github.com/react/react) | 编辑器界面；React 与 React DOM 一起对齐 |
 | [nodejs/node](https://github.com/nodejs/node) | 服务运行时与镜像基础环境 |
+| [apostrophecms/apostrophe](https://github.com/apostrophecms/apostrophe) | `sanitize-html@版本` 独立标签对应的 PPT 富文本清理包 |
+| [pipipi-pikachu/PPTist](https://github.com/pipipi-pikachu/PPTist) | 演示编辑器；目前没有正式 Release，记录 `master` 的完整提交与源码树 |
 
-GitHub Actions 每小时检查这些仓库的正式 Release，忽略草稿和预发布。任一组件出现新的稳定版本都会触发候选构建，不只监听 Workspace；同一版本的标签或发布身份被改写时会停止并要求人工核实。所有耦合的 `@univerjs/*` 包使用同一个精确 SDK 版本。
+GitHub Actions 每小时检查一次。原有 13 个来源检查正式 Release，忽略草稿和预发布；sanitize-html 检查包自己的稳定标签，不使用 Apostrophe 主程序版本；PPTist 检查 `master` 提交。任一所监控版本或 PPTist 提交改变都会触发候选构建。标签或发布身份被改写会停止并要求人工核实。所有耦合的 `@univerjs/*` 包使用同一个精确 SDK 版本。
 
-上游版本变化通过验证并正式发布后，会产生带新构建日期时间的发行包。即使官方 Workspace 版本没变，Yjs 或其他组件更新也可产生新的日期发行；13 个上游的实际版本仍逐项列在该 Release 正文中，不由本项目的日期标签替代。
+上游变化通过验证并正式发布后，会产生带新构建日期时间的发行包。即使官方 Workspace 版本没变，其他组件更新也可产生新的日期发行；全部上游的实际版本或提交仍逐项列在 Release 正文中，不由本项目的日期标签替代。PPTist 会显示自身版本和提交短码，不虚构不存在的官方 Release。
 
 候选版本必须通过兼容补丁、依赖边界、类型检查、测试、生产构建及容器验证，才会发布镜像和 `linux/amd64` 离线镜像包。Release 会按发生变化的组件提供官方更新说明与链接，并列出本次社区适配内容、验证结果及构建身份。发布复用已验证的镜像字节，不重新构建另一份产物。
 
@@ -203,6 +212,9 @@ GitHub Actions 每小时检查这些仓库的正式 Release，忽略草稿和预
 
 ## 支持边界
 
+- 文字文档仅接入 `.docx`：支持常见字体、段落、列表、普通表格及行内图片。浮动图片、页眉页脚、脚注、修订、域、复杂合并等高级内容暂不支持转换，遇到此类文件会明确报错。
+- 演示文稿仅接入 `.pptx`：导出保留可编辑的常见文字、图片、形状、表格等对象。复杂母版、动画、SmartArt、特殊图表及排版可能不能完整往返；音视频、宏、OLE、外部资源暂不接受导入。旧版 `.doc` / `.ppt` / `.xls` 需先转换成对应 OOXML 格式。
+- Word/PPT 不提供逐字实时协同合并；并发编辑采用版本冲突保护，未提交的草稿可以下载保存。建议编辑复杂文稿前先确认无人同时修改。
 - XLSX 支持常见数据、样式、公式、多工作表和已接入资源；宏、图表、透视表、外部数据、工作簿保护等高级对象不在当前范围，不能当作完整 Microsoft Office 替代。
 - 单元格图片导出使用原生入格元数据，浮动图片使用绘图锚点；两者分别保存。上传入口支持不超过 5 MiB 的 PNG/JPEG/GIF，图片宽高上限 4096 像素；裁剪、旋转和组合等效果未接入。
 - 工作台讨论可随应用数据及扩展信息保留，但不等同于所有 Excel 原生 threaded comments 的互通；含未支持对象的文件会明确拒绝转换。

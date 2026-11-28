@@ -11,8 +11,23 @@ export interface WorkspaceSession {
   authenticationMethods?: { password: boolean; email: string | null; externalIdentities: { provider: string; providerUsername: string }[] };
 }
 export interface SpaceItem { id: string; name: string; type?: 'personal' | 'team'; role?: string; canCreate: boolean }
+export type OfficeKind = 'sheet' | 'doc' | 'slide';
+export const OFFICE_FORMATS = {
+  sheet: { label: 'Excel 表格', defaultName: '未命名表格', extension: 'xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+  doc: { label: 'Word 文档', defaultName: '未命名文档', extension: 'docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  slide: { label: 'PPT 演示', defaultName: '未命名演示', extension: 'pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+} as const;
+
+/** File names select the import UI; the server/converter must validate actual OOXML content. */
+export function officeKindFromFilename(name: string): OfficeKind | null {
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return null;
+  const extension = name.slice(dot + 1).toLowerCase();
+  return (Object.keys(OFFICE_FORMATS) as OfficeKind[]).find(kind => OFFICE_FORMATS[kind].extension === extension) ?? null;
+}
+
 export interface NodeItem {
-  id: string; name: string; kind: 'folder' | 'sheet'; documentId?: string; spaceId: string; parentId: string | null;
+  id: string; name: string; kind: 'folder' | OfficeKind; documentId?: string; spaceId: string; parentId: string | null;
   updatedAt: string; role: string; canRename?: boolean; canDelete?: boolean; canManage?: boolean;
 }
 export interface NodePage { items: NodeItem[]; breadcrumbs: { id: string; name: string }[]; canCreate: boolean }
@@ -21,7 +36,9 @@ export interface Sharing {
   grants: { userId: string; username: string; displayName: string; role: 'viewer' | 'editor' }[];
 }
 export interface DocumentBootstrap {
-  id: string; title: string; role: 'viewer' | 'editor'; user: WorkspaceUser; schemaVersion: 1; websocketUrl: string;
+  id: string; title: string; role: 'viewer' | 'editor'; user: WorkspaceUser; schemaVersion: 1; websocketUrl?: string;
+  /** Older sheet bootstraps omit kind and transport. */
+  kind?: OfficeKind; transport?: 'yjs' | 'snapshot';
   nodeId?: string; spaceId?: string; parentId?: string | null; canManage?: boolean; canRename?: boolean; node?: NodeItem;
   version?: string; epoch?: number;
 }

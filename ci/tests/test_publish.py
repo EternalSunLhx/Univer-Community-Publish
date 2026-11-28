@@ -79,13 +79,24 @@ class PublishTests(unittest.TestCase):
         self.components = {}
         for number, spec in enumerate(self.config['components'], start=1):
             version = {'workspace': '0.7.1', 'univer': '1.6.2', 'node': '24.22.3'}.get(spec['id'], '1.2.3')
-            tag = 'v' + version
+            tag = ('sanitize-html@' if spec.get('source') == 'tags' else 'v') + version
             self.components[spec['id']] = {'identity': {
                 'repository': spec['repository'], 'release_id': number, 'tag': tag,
                 'tag_object': f'{number:040x}', 'commit': f'{number + 100:040x}', 'tree': f'{number + 200:040x}',
                 'published_at': '2026-11-20T10:00:00Z',
                 'html_url': f'https://github.com/{spec["repository"]}/releases/tag/{tag}'},
                 'version': version, 'summary': spec['id'] + ' release fixes'}
+            if spec.get('source') in ('tags', 'branch'):
+                identity = self.components[spec['id']]['identity']
+                del identity['release_id']
+                identity['committed_at'] = identity.pop('published_at')
+                identity['kind'] = 'tag' if spec['source'] == 'tags' else 'branch'
+                if spec['source'] == 'tags':
+                    identity['html_url'] = f'https://github.com/{spec["repository"]}/tree/{tag}'
+                else:
+                    del identity['tag']; del identity['tag_object']
+                    identity['branch'] = spec['branch']
+                    identity['html_url'] = f'https://github.com/{spec["repository"]}/commit/{identity["commit"]}'
         upstream = self.components['workspace']['identity']
         tag = common.publication_tag(upstream, 5)
         archive = self.directory / f'univer-community-{upstream["tag"]}-linux-amd64.tar'

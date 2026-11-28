@@ -46,7 +46,8 @@ class PrepareTests(unittest.TestCase):
         self.components = {}
         for index, spec in enumerate(self.config['components']):
             version = {'workspace': '0.7.1', 'univer': '9.8.7', 'node': '26.1.0'}.get(spec['id'], '8.7.6')
-            tag = ('v' if spec['tag_pattern'].startswith('v(') else '') + version
+            tag = ('sanitize-html@' if spec.get('source') == 'tags' else
+                   'v' if spec.get('tag_pattern', '').startswith('v(') else '') + version
             self.components[spec['id']] = {'identity': {
                 'repository': spec['repository'], 'release_id': index+1, 'tag': tag,
                 'tag_object': official_sha if spec['id'] == 'workspace' else f'{index+100:040x}',
@@ -55,6 +56,17 @@ class PrepareTests(unittest.TestCase):
                 'published_at': '2026-11-20T10:00:00Z',
                 'html_url': f'https://github.com/{spec["repository"]}/releases/tag/{tag}'},
                 'version': version, 'summary': spec['id'] + ' current release changes'}
+            if spec.get('source') in ('tags', 'branch'):
+                identity = self.components[spec['id']]['identity']
+                del identity['release_id']
+                identity['committed_at'] = identity.pop('published_at')
+                identity['kind'] = 'tag' if spec['source'] == 'tags' else 'branch'
+                if spec['source'] == 'tags':
+                    identity['html_url'] = f'https://github.com/{spec["repository"]}/tree/{tag}'
+                else:
+                    del identity['tag']; del identity['tag_object']
+                    identity['branch'] = spec['branch']
+                    identity['html_url'] = f'https://github.com/{spec["repository"]}/commit/{identity["commit"]}'
         self.git(self.repo, 'init', '-q'); self.git(self.repo, 'config', 'user.name', 'fixture')
         self.git(self.repo, 'config', 'user.email', 'fixture@example.invalid')
         self.git(self.repo, 'add', '.'); self.git(self.repo, 'commit', '-qm', 'maintenance')

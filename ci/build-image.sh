@@ -45,6 +45,13 @@ pnpm install --frozen-lockfile 2>&1 | tee "$output/install.log"
 cp -- pnpm-lock.yaml "$output/pnpm-lock.yaml"
 pnpm typecheck 2>&1 | tee "$output/typecheck.log"
 pnpm build 2>&1 | tee "$output/build.log"
+node --test "$repository/integrations/pptist/protocol.test.mjs" 2>&1 | tee "$output/presentation-protocol-tests.log"
+node "$repository/integrations/pptist/fetch.mjs" "$plan" "$source_tree/pptist-source"
+pptist_commit="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).components.pptist.identity.commit)' "$plan")"
+node "$repository/integrations/pptist/build.mjs" --source="$source_tree/pptist-source" \
+  --commit="$pptist_commit" --workdir="$source_tree/pptist-build" --output="$application/dist/client/presentation" \
+  2>&1 | tee "$output/presentation-build.log"
+cp -- dist/client/presentation/component.json "$output/presentation-component.json"
 pnpm test 2>&1 | tee "$output/tests.log"
 node scripts/source-inputs.mjs 2>&1 | tee "$output/source-inputs.log"
 cp -- .verification/source-inputs.json "$output/source-inputs.json"

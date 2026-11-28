@@ -18,6 +18,8 @@
     { "id": "pino-http", "name": "HTTP 请求日志", "repository": "pinojs/pino-http", "packages": ["pino-http"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
     { "id": "metrics", "name": "运行指标", "repository": "prometheus/client_js", "packages": ["prom-client"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
     { "id": "react", "name": "界面渲染", "repository": "react/react", "packages": ["react", "react-dom"], "tag_pattern": "v?([0-9]+\\.[0-9]+\\.[0-9]+)" },
-    { "id": "node", "name": "Node.js 运行时", "repository": "nodejs/node", "packages": [], "tag_pattern": "v([0-9]+\\.[0-9]+\\.[0-9]+)" }
+    { "id": "node", "name": "Node.js 运行时", "repository": "nodejs/node", "packages": [], "tag_pattern": "v([0-9]+\\.[0-9]+\\.[0-9]+)" },
+    { "id": "sanitize-html", "name": "PPT 富文本清理", "repository": "apostrophecms/apostrophe", "source": "tags", "tag_prefix": "sanitize-html@", "packages": ["sanitize-html"], "tag_pattern": "sanitize-html@([0-9]+\\.[0-9]+\\.[0-9]+)", "package_path": "packages/sanitize-html/package.json", "package_name": "sanitize-html" },
+    { "id": "pptist", "name": "PPTist 演示文稿编辑器", "repository": "pipipi-pikachu/PPTist", "source": "branch", "branch": "master", "packages": [], "package_path": "package.json", "package_name": "pptist" }
   ]
 }

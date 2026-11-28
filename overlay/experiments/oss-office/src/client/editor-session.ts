@@ -34,6 +34,7 @@ export class EditorSession {
   };
 
   constructor(readonly root: HTMLElement, readonly bootstrap: DocumentBootstrap, private readonly changed: (name: string) => void) {
+    if (!bootstrap.websocketUrl || bootstrap.kind && bootstrap.kind !== 'sheet') throw new Error('表格连接信息不完整，请刷新后重试。');
     root.innerHTML = `<div class="editor-file-actions"><span data-part="status" class="save-status" role="status" aria-live="polite">正在打开…</span>
       <span class="editor-action-spacer"></span>
       <details class="editor-menu"><summary class="ws-button subtle">文件<span aria-hidden="true">⌄</span></summary><div class="editor-menu-popup"><button data-action="import">导入 XLSX…</button><button data-action="export">导出 XLSX</button></div></details>
@@ -196,9 +197,16 @@ export class EditorSession {
     } finally { this.busy = false; this.refresh(); }
   }
 
-  private async importFile(file: File) {
-    if (!this.available() || !this.sync.isSaved) return;
-    if (!confirm('导入将替换当前文件的全部表格内容，是否继续？')) return;
+  async importFile(file: File, options: { confirmReplace?: boolean } = {}) {
+    if (!/\.xlsx$/iu.test(file.name)) throw new Error('表格编辑器只能导入 XLSX 文件。');
+    if (this.bootstrap.role !== 'editor') throw new Error('没有导入此文件的权限。');
+    const deadline = Date.now() + 20_000;
+    while (!this.available() || !this.sync.isSaved) {
+      if (this.disposed || this.status.terminal) throw new Error('编辑器连接已关闭，请重新打开文件后导入。');
+      if (Date.now() >= deadline) throw new Error('编辑器尚未就绪，请等待连接恢复后重新导入。');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    if (options.confirmReplace !== false && !confirm('导入将替换当前文件的全部表格内容，是否继续？')) return;
     this.busy = true; this.refresh();
     try {
       const result = await requestJson<{ warnings?: string[] }>(`/poc/api/documents/${encodeURIComponent(this.bootstrap.id)}/import`, {

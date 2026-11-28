@@ -14,11 +14,13 @@ from urllib.parse import urlencode
 try:
     from .release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
                                 components_fingerprint, components_snapshot, load_config, parse_receipt,
-                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt)
+                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt,
+                                verify_component_source)
 except ImportError:
     from release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
                                 components_fingerprint, components_snapshot, load_config, parse_receipt,
-                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt)
+                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt,
+                                verify_component_source)
 
 PENDING_PREFIX = '<!-- univer-community-pending:'
 
@@ -41,8 +43,7 @@ def run(*args, input=None):
 def verify_sources(api, components):
     for value in components.values():
         expected = value['identity']
-        release = require_json(api, '/repos/' + expected['repository'] + '/releases/' + str(expected['release_id']))
-        if _release_snapshot(api, expected['repository'], release) != expected:
+        if verify_component_source(api, expected) != expected:
             raise ValueError('An official release changed after verification: ' + expected['repository'])
 
 
@@ -118,6 +119,13 @@ def previous_receipt(api, repository, exclude):
     raise ValueError('Publication history exceeded the bounded changelog window')
 
 
+def component_label(value):
+    identity = value['identity']
+    if identity.get('kind') == 'branch':
+        return value['version'] + ' @ ' + identity['commit'][:12]
+    return identity['tag']
+
+
 def release_notes(result, previous, config):
     registry_image = result['image'] + ':' + result['image_tag']
     deployment_image = result.get('offline_image', registry_image)
@@ -133,13 +141,16 @@ def release_notes(result, previous, config):
         if old and old['identity'] == current['identity']:
             continue
         changed += 1
-        before = old['identity']['tag'] if old else '首次打包'
+        before = component_label(old) if old else '首次打包'
         identity = current['identity']
         summary = current['summary'].replace('|', '/').replace('\n', ' ').replace('<!--', '')
-        link = '[发布说明](' + identity['html_url'] + ')'
+        link_text = '提交说明' if identity.get('kind') == 'branch' else '标签源码' if identity.get('kind') == 'tag' else '发布说明'
+        link = '[' + link_text + '](' + identity['html_url'] + ')'
         if old and old['identity']['repository'] == identity['repository']:
-            link += ' · [全部差异](https://github.com/' + identity['repository'] + '/compare/' + old['identity']['tag'] + '...' + identity['tag'] + ')'
-        lines.append('| ' + spec.get('name', key) + ' | ' + before + ' → ' + identity['tag'] + ' | ' + summary + ' ' + link + ' |')
+            left = old['identity']['commit'] if identity.get('kind') == 'branch' or old['identity'].get('kind') == 'branch' else old['identity']['tag']
+            right = identity['commit'] if identity.get('kind') == 'branch' or old['identity'].get('kind') == 'branch' else identity['tag']
+            link += ' · [全部差异](https://github.com/' + identity['repository'] + '/compare/' + left + '...' + right + ')'
+        lines.append('| ' + spec.get('name', key) + ' | ' + before + ' → ' + component_label(current) + ' | ' + summary + ' ' + link + ' |')
     if not changed:
         detail = ('改用北京时间日期版本，统一 Release、Docker 标签和离线包命名；附件保留镜像与 SHA256SUMS。'
                   if result['schema_version'] == 2 and previous and previous['schema_version'] == 1
@@ -147,12 +158,14 @@ def release_notes(result, previous, config):
         lines.append('| 维护重打包 | 上游版本不变 | ' + detail + ' |')
     lines += ['', '### 本次组件版本', '', '| 组件 | 官方版本 |', '| --- | --- |']
     for spec in config['components']:
-        identity = result['components'][spec['id']]['identity']
-        lines.append('| ' + spec.get('name', spec['id']) + ' | [' + identity['tag'] + '](' + identity['html_url'] + ') |')
+        current = result['components'][spec['id']]
+        identity = current['identity']
+        lines.append('| ' + spec.get('name', spec['id']) + ' | [' + component_label(current) + '](' + identity['html_url'] + ') |')
     lines += ['', '### 社区适配与验证', '',
-              '- 开源编辑器、Yjs 协同、ExcelJS/XLSX 转换、单元格图片及 GitLab 登录；Workspace 账号、空间和权限服务。',
+              '- 开源 Univer Sheets / Docs 与 PPTist 演示编辑器；支持 XLSX、DOCX、PPTX 导入导出，共用 GitLab、账号、空间和文件权限。单元格图片菜单仅在 Excel 中显示。',
+              '- Excel 继续使用 Yjs 协同；Word/PPT 使用版本比较保存，冲突时保留草稿并提示重新读取，不提供逐字实时合并。复杂 Office 格式不保证无损往返。PPTist 的 AGPL 许可和对应源码随镜像提供。',
               '- 兼容补丁包含选定服务代码的前移植与 SQLite schema V37；不加载商业 SDK。后续官方版本需补丁、类型检查、测试、构建和容器实测全部通过。',
-              '- 本次通过：类型检查、应用测试、生产构建、依赖边界审计，以及真实容器的健康检查、注册登录、文档创建和 XLSX 导出。',
+              '- 本次通过：类型检查、应用测试、生产构建、依赖边界审计，以及真实容器的健康检查、注册登录、三类文件创建、Word/PPT 保存、DOCX/XLSX 导出及 PPT 编辑器资源检查。',
               '- 维护提交：[' + result['maintenance_sha'][:12] + '](https://github.com/' + config['repository'] + '/commit/' + result['maintenance_sha'] + ')；来源与组件清单记录在本页，验证日志见[构建记录](https://github.com/' + config['repository'] + '/actions/runs/' + str(result['run_id']) + ')。', '',
               '### 部署', '',
               '下载本页镜像与 `SHA256SUMS`，执行 `sha256sum -c SHA256SUMS` 和 `docker load -i ' + result['archive_filename'] + '`；再按 [README 的 YAML 示例和群晖部署流程](https://github.com/' + config['repository'] + '#readme) 填写访问地址和 GitLab 应用信息。',

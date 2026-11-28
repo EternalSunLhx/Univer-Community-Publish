@@ -6,11 +6,17 @@ import { WebSocketServer, type RawData } from 'ws';
 import { MAX_ASSET_BYTES, MAX_UPDATE_BYTES, origin, type ServerConfig } from './config.js';
 import { HttpError, identifier, invalid } from './errors.js';
 import { Rooms, type Peer } from './rooms.js';
+import { NativeOfficeRooms } from './native-rooms.js';
 import { DocumentStore } from './store.js';
-import { sessionCookie, type OfficeAuthority } from './authority.js';
+import { authorizeDocument, sessionCookie, type OfficeAuthority } from './authority.js';
 import { importXlsx, exportXlsx, XlsxConversionError } from '../converter/index.js';
+import { importDocx, exportDocx } from '../converter/docx.js';
+import { OfficeConversionError, validatePptx } from '../converter/office-package.js';
+import { MAX_NATIVE_DOCUMENT_BYTES, officeKind } from '../shared/office-model.js';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const PPTX_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
 export async function createPocServer(config: ServerConfig, options: {
   authority: OfficeAuthority;
@@ -28,6 +34,7 @@ export async function createPocServer(config: ServerConfig, options: {
   const store = options.store ?? new DocumentStore(config.dataDirectory);
   if (!options.store) await store.initialize();
   const rooms = new Rooms(store, workspace);
+  const nativeRooms = new NativeOfficeRooms(store, workspace, publicOrigin);
   const app = express();
   app.disable('x-powered-by');
   const server = createServer(app);
@@ -47,6 +54,17 @@ export async function createPocServer(config: ServerConfig, options: {
   function requireWriteOrigin(request: Request): void {
     if (request.headers.origin !== publicOrigin) throw new HttpError(403, 'ORIGIN_REJECTED', 'Use the configured same-origin POC page.');
   }
+  async function kind(id: string, session: string, write = false) {
+    return (await authorizeDocument(store, workspace, id, session, write)).record.kind ?? 'sheet';
+  }
+  async function createDocument(session: string, value: unknown) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
+    const input = value as Record<string, unknown>;
+    let documentKind;
+    try { documentKind = officeKind(input.kind ?? 'sheet'); } catch { throw invalid('Unsupported Office document kind.'); }
+    const { kind: _kind, ...fields } = input;
+    return documentKind === 'sheet' ? rooms.create(session, fields) : nativeRooms.create(session, { ...fields, kind: documentKind });
+  }
 
   app.use((_request, _response, next) => {
     if (stopping) { next(new HttpError(503, 'STOPPING', 'The community workspace is stopping.')); return; }
@@ -64,12 +82,26 @@ export async function createPocServer(config: ServerConfig, options: {
   app.get('/poc/api/spaces', async (request, response) => response.json({ spaces: await workspace.spaces(cookie(request)) }));
   app.post('/poc/api/documents', express.json({ limit: '8kb', strict: true }), async (request, response) => {
     requireWriteOrigin(request);
-    response.status(201).json(await rooms.create(cookie(request), request.body));
+    response.status(201).json(await createDocument(cookie(request), request.body));
   });
-  app.get('/poc/api/documents/:id', async (request, response) => response.json({ ...await rooms.bootstrap(identifier(request.params.id), cookie(request)), workspaceLoginUrl }));
+  app.get('/poc/api/documents/:id', async (request, response) => {
+    const id = identifier(request.params.id), session = cookie(request);
+    const documentKind = await kind(id, session);
+    const bootstrap = documentKind === 'sheet' ? await rooms.bootstrap(id, session) : await nativeRooms.bootstrap(id, session);
+    response.json({ ...bootstrap, workspaceLoginUrl });
+  });
+  app.get('/poc/api/documents/:id/content', async (request, response) => {
+    response.json(await nativeRooms.snapshot(identifier(request.params.id), cookie(request)));
+  });
+  app.put('/poc/api/documents/:id/content', express.json({ limit: MAX_NATIVE_DOCUMENT_BYTES + 16_384, strict: true }), async (request, response) => {
+    requireWriteOrigin(request);
+    response.json(await nativeRooms.save(identifier(request.params.id), cookie(request), request.body));
+  });
   app.post('/poc/api/documents/:id/commit', express.json({ limit: '3mb', strict: true }), async (request, response) => {
     requireWriteOrigin(request);
-    response.json(await rooms.commit(identifier(request.params.id), cookie(request), request.body));
+    const id = identifier(request.params.id), session = cookie(request);
+    if (await kind(id, session, true) !== 'sheet') throw new HttpError(415, 'DOCUMENT_KIND_MISMATCH', 'This file uses the native Office snapshot API.');
+    response.json(await rooms.commit(id, session, request.body));
   });
 
   app.post('/poc/api/documents/:id/assets', express.raw({ type: () => true, limit: MAX_ASSET_BYTES }), async (request, response) => {
@@ -78,23 +110,56 @@ export async function createPocServer(config: ServerConfig, options: {
     await rooms.authorize(id, cookie(request), true);
     if (!Buffer.isBuffer(request.body)) throw invalid('An image file is required.');
     const asset = await store.writeAsset(id, request.body, request.get('content-type') ?? '');
+    await rooms.authorize(id, cookie(request), true);
     response.status(201).json(asset);
   });
   app.get('/poc/api/documents/:id/assets/:assetId', async (request, response) => {
     const id = identifier(request.params.id);
     await rooms.authorize(id, cookie(request));
     const { record, bytes } = await store.asset(id, identifier(request.params.assetId));
+    await rooms.authorize(id, cookie(request));
     response.setHeader('Content-Type', record.mimeType);
     response.setHeader('Content-Length', bytes.byteLength);
     response.send(Buffer.from(bytes));
   });
 
-  app.post('/poc/api/documents/:id/import', express.raw({ type: () => true, limit: '20mb' }), async (request, response) => {
+  app.post('/poc/api/documents/:id/validate-pptx', express.raw({ type: () => true, limit: '25mb' }), async (request, response) => {
+    requireWriteOrigin(request);
+    const id = identifier(request.params.id), session = cookie(request);
+    if (await kind(id, session, true) !== 'slide') throw new HttpError(415, 'DOCUMENT_KIND_MISMATCH', 'PPTX validation belongs to a presentation file.');
+    if (!Buffer.isBuffer(request.body) || request.get('content-type')?.split(';')[0] !== PPTX_TYPE) throw invalid('A PPTX file is required.');
+    await validatePptx(request.body);
+    await nativeRooms.authorize(id, session, true);
+    response.json({ ok: true });
+  });
+
+  app.post('/poc/api/documents/:id/import', express.raw({ type: () => true, limit: '25mb' }), async (request, response) => {
     requireWriteOrigin(request);
     const id = identifier(request.params.id);
     const sessionCookie = cookie(request);
-    await rooms.authorize(id, sessionCookie, true);
+    const documentKind = await kind(id, sessionCookie, true);
+    if (documentKind === 'slide') throw new HttpError(422, 'CLIENT_CONVERSION_REQUIRED', '请在演示文稿编辑器中导入 PPTX，浏览器会先进行文件校验。');
+    if (documentKind === 'doc') {
+      if (!Buffer.isBuffer(request.body) || request.get('content-type')?.split(';')[0] !== DOCX_TYPE) throw invalid('A DOCX file is required.');
+      const baseVersion = request.get('x-office-base-version');
+      if (!baseVersion || !/^[a-f0-9]{64}$/u.test(baseVersion)) throw invalid('X-Office-Base-Version must identify the saved document being replaced.');
+      const current = await nativeRooms.snapshot(id, sessionCookie);
+      if (current.version !== baseVersion) throw new HttpError(409, 'DOCUMENT_CHANGED', '文件已被其他成员修改，请保留当前内容并重新确认导入。');
+      const access = await nativeRooms.authorize(id, sessionCookie, true);
+      const model = await importDocx(request.body, { documentId: id, title: access.title,
+        writeAsset: async (bytes, metadata) => {
+          await nativeRooms.authorize(id, sessionCookie, true);
+          const asset = await store.writeAsset(id, bytes, metadata.mimeType);
+          await nativeRooms.authorize(id, sessionCookie, true);
+          return { assetId: asset.id, url: asset.url };
+        },
+      });
+      const saved = await nativeRooms.replace(id, sessionCookie, model, baseVersion);
+      response.json({ ...saved, warnings: [] });
+      return;
+    }
     if (!Buffer.isBuffer(request.body) || request.get('content-type')?.split(';')[0] !== XLSX_TYPE) throw invalid('An XLSX file is required.');
+    if (request.body.byteLength > 20 * 1024 * 1024) throw new HttpError(413, 'INVALID_BODY', 'XLSX imports are limited to 20 MiB.');
     const { version } = await rooms.snapshot(id, sessionCookie);
     const model = await importXlsx(request.body, {
       writeAsset: async (bytes, metadata) => {
@@ -109,6 +174,23 @@ export async function createPocServer(config: ServerConfig, options: {
   app.get('/poc/api/documents/:id/export', async (request, response) => {
     const id = identifier(request.params.id);
     const sessionCookie = cookie(request);
+    const documentKind = await kind(id, sessionCookie);
+    if (documentKind === 'slide') throw new HttpError(422, 'CLIENT_CONVERSION_REQUIRED', '请在演示文稿编辑器中导出 PPTX。');
+    if (documentKind === 'doc') {
+      const saved = await nativeRooms.snapshot(id, sessionCookie);
+      const bytes = await exportDocx(saved.model, { readAsset: async assetId => {
+        await nativeRooms.authorize(id, sessionCookie);
+        const asset = await store.asset(id, assetId);
+        await nativeRooms.authorize(id, sessionCookie);
+        return asset.bytes;
+      } });
+      const access = await nativeRooms.authorize(id, sessionCookie);
+      response.attachment(`${access.title}.docx`);
+      response.setHeader('Content-Type', DOCX_TYPE);
+      response.setHeader('ETag', `"${saved.version}"`);
+      response.send(Buffer.from(bytes));
+      return;
+    }
     const { model, version } = await rooms.snapshot(id, sessionCookie);
     const bytes = await exportXlsx(model, {
       readAsset: async (assetId) => {
@@ -134,6 +216,7 @@ export async function createPocServer(config: ServerConfig, options: {
       const documentId = identifier(match[1]);
       const sessionCookie = sessionCookieHeader(request.headers.cookie);
       await rooms.authorize(documentId, sessionCookie);
+      if (await kind(documentId, sessionCookie) !== 'sheet') throw new HttpError(415, 'DOCUMENT_KIND_MISMATCH', 'Native Office files do not use the spreadsheet WebSocket.');
       sockets.handleUpgrade(request, socket, head, (connection) => {
         const peer: Peer = { socket: connection, documentId, cookie: sessionCookie };
         let queued = 0;
@@ -170,6 +253,7 @@ export async function createPocServer(config: ServerConfig, options: {
   app.use((_request, response) => response.status(404).json({ error: { code: 'NOT_FOUND', message: 'The endpoint was not found.' } }));
   const errors: ErrorRequestHandler = (error: unknown, _request, response, _next) => {
     if (error instanceof HttpError) { response.status(error.status).json({ error: { code: error.code, message: error.message }, ...(error.status === 401 ? { workspaceLoginUrl } : {}) }); return; }
+    if (error instanceof OfficeConversionError) { response.status(error.status).json({ error: { code: error.code, message: error.message } }); return; }
     if (error instanceof XlsxConversionError) {
       const status = error.code === 'XLSX_LIMIT' ? 413 : ['INVALID_XLSX', 'INVALID_DOCUMENT'].includes(error.code) ? 400 : 422;
       response.status(status).json({ error: { code: error.code, message: error.message } }); return;
@@ -188,7 +272,7 @@ export async function createPocServer(config: ServerConfig, options: {
 
   let closePromise: Promise<void> | undefined;
   return {
-    app, server, services: { rooms, store, workspace },
+    app, server, services: { rooms, nativeRooms, store, workspace },
     close(): Promise<void> {
       return closePromise ??= (async () => {
         stopping = true;
@@ -198,6 +282,7 @@ export async function createPocServer(config: ServerConfig, options: {
         // Drain active HTTP imports/uploads before releasing the data-directory lock.
         if (server.listening) await new Promise<void>((done, reject) => server.close((error) => error ? reject(error) : done()));
         await rooms.close();
+        await nativeRooms.close();
         for (const connection of sockets.clients) connection.terminate();
         await new Promise<void>((done) => sockets.close(() => done()));
         await options.onClose?.();

@@ -46,7 +46,7 @@ sha256sum -c SHA256SUMS
 sudo docker image load -i univer-community-20261128-0834-linux-amd64.tar
 ```
 
-示例日期时间换成实际附件名。每次新的正式构建，包括只有依赖更新的构建，都会记录精确到分钟的发行时间，用于区分同一天的不同产物；不替换旧附件。13 个官方组件的实际版本另列在 Release 正文中。Release 不另附 Compose、JSON 清单或日志；详细日志可在对应 Actions 工件中查看。
+示例日期时间换成实际附件名。每次新的正式构建，包括只有依赖更新的构建，都会记录精确到分钟的发行时间，用于区分同一天的不同产物；不替换旧附件。全部官方组件的实际版本另列在 Release 正文中。Release 不另附 Compose、JSON 清单或日志；详细日志可在对应 Actions 工件中查看。
 
 离线导入后，镜像列表应显示名称 `univer-community`、标签如 `20261128-0834`。Compose 使用 `image: univer-community:20261128-0834`，模板已带 `pull_policy: never`；SSH 也可执行 `docker compose -f compose.yaml up -d --pull never`。找不到对应名称和日期时先检查导入结果，不要把 Git 标签中的 `univer-community-` 前缀放到 Docker 标签中。
 

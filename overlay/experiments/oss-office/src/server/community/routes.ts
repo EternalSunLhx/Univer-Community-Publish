@@ -5,12 +5,15 @@ import { createTrashRouter } from '../../../../../apps/workspace/server/src/modu
 import type { NodeSummary } from '../../../../../apps/workspace/server/src/modules/nodes/nodes.types.js';
 import { identifier, HttpError, invalid } from '../errors.js';
 import type { Rooms } from '../rooms.js';
+import type { NativeOfficeRooms } from '../native-rooms.js';
+import type { DocumentStore } from '../store.js';
+import { officeKind, type OfficeKind } from '../../shared/office-model.js';
 import type { createCommunityAuth } from './auth.js';
 import type { CommunityCatalog, LocalOfficeAuthority } from './catalog.js';
 
-export function nodeItem(node: NodeSummary) {
+export function nodeItem(node: NodeSummary, kind: OfficeKind = 'sheet') {
   return {
-    id: node.id, spaceId: node.spaceId, name: node.name, kind: node.resource ? 'sheet' as const : 'folder' as const,
+    id: node.id, spaceId: node.spaceId, name: node.name, kind: node.resource ? kind : 'folder' as const,
     ...(node.resource ? { documentId: node.resource.id } : {}), parentId: node.parentNodeId,
     updatedAt: node.updatedAt, role: node.accessRole,
     canRename: node.capabilities.rename, canDelete: node.capabilities.trash, canManage: node.capabilities.share,
@@ -23,8 +26,18 @@ export function createCommunityRoutes(options: {
   auth: Awaited<ReturnType<typeof createCommunityAuth>>;
   publicOrigin: string;
   rooms: () => Rooms;
+  nativeRooms: () => NativeOfficeRooms;
+  store: DocumentStore;
 }) {
   const { catalog, authority, auth } = options;
+  async function item(node: NodeSummary) {
+    if (!node.resource) return nodeItem(node);
+    try { return nodeItem(node, (await options.store.record(node.resource.id)).kind ?? 'sheet'); }
+    catch (error) {
+      if (error instanceof HttpError && error.status === 404) return nodeItem(node);
+      throw error;
+    }
+  }
   const router = Router();
   router.use((_request, response, next) => { response.setHeader('Cache-Control', 'private, no-store'); next(); });
   router.use(json({ limit: '64kb' }));
@@ -51,7 +64,7 @@ export function createCommunityRoutes(options: {
     if (result.space.id !== spaceId) throw new HttpError(404, 'NOT_FOUND', 'The folder was not found.');
     const space = await catalog.access.resolveSpace(user.id, spaceId);
     response.json({
-      items: result.nodes.map(nodeItem), breadcrumbs: result.breadcrumbs, nextCursor: result.nextCursor,
+      items: await Promise.all(result.nodes.map(item)), breadcrumbs: result.breadcrumbs, nextCursor: result.nextCursor,
       canCreate: parentId ? result.parentNode?.capabilities.createChildren === true : space?.capabilities.createAtRoot === true,
     });
   });
@@ -65,7 +78,7 @@ export function createCommunityRoutes(options: {
     for (const grant of grants) {
       if (!await catalog.access.resolveNode(user.id, grant.id)) continue;
       const result = await catalog.nodes.get(user.id, grant.id);
-      items.push(nodeItem(result.node));
+      items.push(await item(result.node));
     }
     response.json({ items });
   });
@@ -76,7 +89,13 @@ export function createCommunityRoutes(options: {
   });
   router.post('/documents', async (request, response) => {
     const cookie = request.headers.cookie!;
-    const result = await options.rooms().create(cookie, { spaceId: request.body?.spaceId, parentNodeId: request.body?.parentId ?? null, name: request.body?.name });
+    if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)
+      || Object.keys(request.body).some(key => !['spaceId', 'parentId', 'name', 'kind'].includes(key))) throw invalid();
+    let kind;
+    try { kind = officeKind(request.body.kind ?? 'sheet'); } catch { throw invalid('Unsupported Office document kind.'); }
+    const input = { spaceId: request.body.spaceId, parentNodeId: request.body.parentId ?? null, name: request.body.name };
+    const result = kind === 'sheet' ? await options.rooms().create(cookie, input)
+      : await options.nativeRooms().create(cookie, { ...input, kind });
     response.status(201).json({ ...result, documentId: result.id });
   });
   router.patch('/nodes/:id', async (request, response) => {
@@ -87,8 +106,12 @@ export function createCommunityRoutes(options: {
       ...(request.body.name !== undefined ? { name: request.body.name } : {}),
       ...(request.body.parentId !== undefined ? { parentNodeId: request.body.parentId } : {}),
     });
-    if (node.resource && request.body.name !== undefined) await options.rooms().rename(node.resource.id, request.headers.cookie!, node.name);
-    response.json(nodeItem(node));
+    if (node.resource && request.body.name !== undefined) {
+      const record = await options.store.record(node.resource.id);
+      if (record.kind === 'sheet') await options.rooms().rename(node.resource.id, request.headers.cookie!, node.name);
+      else await options.nativeRooms().rename(node.resource.id, request.headers.cookie!, node.name);
+    }
+    response.json(await item(node));
   });
   router.delete('/nodes/:id', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);

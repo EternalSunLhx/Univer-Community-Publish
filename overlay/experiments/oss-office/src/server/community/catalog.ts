@@ -25,6 +25,7 @@ import { ApplicationError } from '../../../../../apps/workspace/server/src/middl
 import type { IdentityModule } from '../../../../../apps/workspace/server/src/modules/identity/identity.service.js';
 import { HttpError, identifier, invalid } from '../errors.js';
 import { MANIFEST_FORMAT, type OfficeAuthority } from '../authority.js';
+import { officeKind } from '../../shared/office-model.js';
 
 /** Only a new, explicitly owned community database may be opened for writes. No legacy upgrade is attempted. */
 export async function openCommunityCatalog(directory: string, now: () => number = Date.now) {
@@ -100,18 +101,20 @@ export class LocalOfficeAuthority implements OfficeAuthority {
     const principal = await this.principal(cookie);
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
     const record = input as Record<string, unknown>;
-    if (Object.keys(record).some((key) => !['spaceId', 'parentNodeId', 'name'].includes(key))) throw invalid();
+    if (Object.keys(record).some((key) => !['spaceId', 'parentNodeId', 'name', 'kind'].includes(key))) throw invalid();
+    let kind;
+    try { kind = officeKind(record.kind ?? 'sheet'); } catch { throw invalid('Unsupported Office document kind.'); }
     const spaceId = identifier(record.spaceId);
     const parentNodeId = record.parentNodeId == null ? null : identifier(record.parentNodeId);
     if (typeof record.name !== 'string' || !record.name.trim() || record.name.length > 180) throw invalid('A document name is required.');
     const title = record.name.trim();
-    const bytes = Buffer.from(JSON.stringify({ format: MANIFEST_FORMAT, schemaVersion: 1, documentKey: randomUUID() }));
+    const bytes = Buffer.from(JSON.stringify({ format: MANIFEST_FORMAT, schemaVersion: 1, documentKey: randomUUID(), ...(kind === 'sheet' ? {} : { kind }) }));
     const reserved = await this.catalog.blobs.createUpload(principal, randomUUID(), {
-      spaceId, parentNodeId, name: title, originalFilename: `${title}.oss-sheet.json`, byteSize: bytes.length, declaredMediaType: 'application/json',
+      spaceId, parentNodeId, name: title, originalFilename: `${title}.oss-${kind}.json`, byteSize: bytes.length, declaredMediaType: 'application/json',
     });
     await this.catalog.blobs.upload(principal.user.id, reserved.body.upload.id, String(bytes.length), Readable.from([bytes]));
     const completed = await this.catalog.blobs.complete(principal, reserved.body.upload.id);
     if (completed.body.node.resource?.kind !== 'blob') throw new Error('Community document creation failed.');
-    return { id: completed.body.node.resource.id, nodeId: completed.body.node.id, title };
+    return { id: completed.body.node.resource.id, nodeId: completed.body.node.id, title, kind };
   }
 }

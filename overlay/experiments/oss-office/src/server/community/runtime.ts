@@ -17,7 +17,8 @@ export async function createCommunityServer(config: ServerConfig, dependencies: 
     const auth = await createCommunityAuth(catalog, config, dependencies);
     const authority = new LocalOfficeAuthority(catalog, auth.identity);
     let application: Awaited<ReturnType<typeof createPocServer>>;
-    const apiRouter = createCommunityRoutes({ catalog, authority, auth, publicOrigin: config.publicOrigin, rooms: () => application.services.rooms });
+    const apiRouter = createCommunityRoutes({ catalog, authority, auth, publicOrigin: config.publicOrigin, store,
+      rooms: () => application.services.rooms, nativeRooms: () => application.services.nativeRooms });
     const errorHandler: ErrorRequestHandler = (error: unknown, _request, response, next) => {
       if (error instanceof ApplicationError) { response.status(error.status).json({ error: { code: error.code, message: error.message, ...(error.field ? { field: error.field } : {}) } }); return; }
       next(error);

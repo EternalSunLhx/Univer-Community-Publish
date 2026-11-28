@@ -76,6 +76,15 @@ export async function buildMetadata(planPath, output) {
   if (archiveAudit.status !== 'PASS' || archiveAudit.image_id !== imageId || archiveAudit.archive_filename !== archive
     || JSON.stringify(archiveAudit.repo_tags) !== JSON.stringify([plan.offline_image])) throw new Error('The saved archive has not passed the short-name/date-tag verification.');
   const testsLog = await readFile(join(output, 'tests.log'), 'utf8');
+  let presentation;
+  if (plan.components?.pptist) {
+    presentation = await json(join(output, 'presentation-component.json'));
+    if (presentation.name !== 'PPTist' || presentation.commit !== plan.components.pptist.identity.commit
+      || presentation.license !== 'AGPL-3.0-only' || presentation.nativeEditablePptx !== true
+      || presentation.productionDependencyAudit !== 'PASS'
+      || !/^[0-9a-f]{64}$/.test(presentation.lockSha256 ?? '')
+      || !/^[0-9a-f]{64}$/.test(presentation.sourceArchiveSha256 ?? '')) throw new Error('The presentation build identity or license/source audit failed.');
+  }
   const testCount = /(?:#|ℹ) tests (\d+)/u.exec(testsLog)?.[1];
   const result = { ...plan, image_id: imageId, local_image_digest: imageId, local_image_digest_kind: 'docker-local-image-id',
     local_repo_digests: inspected.RepoDigests ?? [], base_image: base, archive_filename: archive,
@@ -83,6 +92,7 @@ export async function buildMetadata(planPath, output) {
     platform: 'linux/amd64', runtime_user: '1026:100', tests: 'PASS', ...(testCount ? { tests_count: Number(testCount) } : {}),
     typecheck: 'PASS', production_build: 'PASS', production_dependencies: 'PASS', image_smoke: 'PASS',
     smoke_checks: smoke.checks, offline_archive_audit: 'PASS', built_at: new Date().toISOString(),
+    ...(presentation ? { presentation } : {}),
     artifacts: (await readdir(output, { withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name).sort() };
   await writeFile(join(output, 'build-result.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
   return result;

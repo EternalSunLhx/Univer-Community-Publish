@@ -1,15 +1,19 @@
 import { WorkspaceDialogs } from './workspace-dialogs.js';
-import { documentUrl, escapeHtml as html, jsonBody, requestJson, roleLabel, WorkspaceError,
-  type DocumentBootstrap, type NodeItem, type NodePage, type SpaceItem, type WorkspaceSession } from './workspace-api.js';
+import { escapeHtml as html, jsonBody, requestJson, roleLabel, WorkspaceError, OFFICE_FORMATS, officeKindFromFilename,
+  type DocumentBootstrap, type NodeItem, type NodePage, type OfficeKind, type SpaceItem, type WorkspaceSession } from './workspace-api.js';
 
-export interface EditorHandle { dispose(): void; canLeave(): boolean }
+export interface EditorHandle {
+  dispose(): void; canLeave(): boolean;
+  importFile?(file: File, options?: { confirmReplace?: boolean }): Promise<void>;
+  setTitle?(name: string): void;
+}
 export interface WorkbenchOptions {
   fetcher?: typeof fetch;
   mountEditor?: (container: HTMLElement, bootstrap: DocumentBootstrap, changed: (name: string) => void) => EditorHandle | Promise<EditorHandle>;
 }
 interface Route { space?: string; folder?: string; document?: string; view?: 'shared' | 'trash' }
 const emptySession: WorkspaceSession = { authenticated: false, passwordAuthEnabled: false, gitlabOAuthEnabled: false };
-const symbols = { folder: '▰', sheet: '▦', home: '⌂', shared: '♧', trash: '♲' };
+const symbols = { folder: '▰', sheet: '▦', doc: 'W', slide: 'P', home: '⌂', shared: '♧', trash: '♲' };
 
 export function parseRoute(value: string): Route {
   const url = new URL(value, 'http://workspace.local');
@@ -30,7 +34,7 @@ function date(value: string) {
   const parsed = new Date(value); return Number.isNaN(parsed.valueOf()) ? '—' : new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed);
 }
 
-/** Product navigation only; the Office runtime is loaded when a Sheet is opened. */
+/** Product navigation only; each Office runtime is loaded when its file is opened. */
 export class Workbench {
   private session = emptySession;
   private spaces: SpaceItem[] = [];
@@ -38,11 +42,16 @@ export class Workbench {
   private page: NodePage = { items: [], breadcrumbs: [], canCreate: false };
   private currentNode: NodeItem | null = null;
   private editor: EditorHandle | null = null;
+  private importing = false;
   private routeVersion = 0;
   private search = '';
   private readonly fetcher;
   private readonly dialogs;
+  private readonly beforeUnload = (event: BeforeUnloadEvent) => {
+    if (this.importing) { event.preventDefault(); event.returnValue = ''; }
+  };
   private readonly popstate = () => {
+    if (this.importing) { history.pushState(null, '', routeHref(this.route)); this.notify('正在导入文件，请稍候。'); return; }
     if (this.editor && !this.editor.canLeave()) { history.pushState(null, '', routeHref(this.route)); return; }
     void this.openRoute(parseRoute(location.href));
   };
@@ -51,6 +60,7 @@ export class Workbench {
     this.fetcher = options.fetcher ?? fetch;
     this.dialogs = new WorkspaceDialogs(this.fetcher, (message) => this.notify(message));
     window.addEventListener('popstate', this.popstate);
+    window.addEventListener('beforeunload', this.beforeUnload);
   }
 
   private request<T>(path: string, init?: RequestInit) { return requestJson<T>(path, init, this.fetcher); }
@@ -104,6 +114,7 @@ export class Workbench {
     this.renderSpaces();
     this.root.addEventListener('click', this.onClick);
     this.root.addEventListener('input', this.onInput);
+    this.root.addEventListener('change', this.onChange);
   }
 
   private renderSpaces() {
@@ -115,6 +126,13 @@ export class Workbench {
   private onInput = (event: Event) => {
     const input = (event.target as HTMLElement).closest<HTMLInputElement>('[data-file-search]');
     if (input) { this.search = input.value; this.renderRows(); }
+  };
+
+  private onChange = (event: Event) => {
+    const input = event.target as HTMLInputElement;
+    if (!input.matches('[data-office-import]')) return;
+    const file = input.files?.[0]; input.value = '';
+    if (file) void this.importOfficeFile(file).catch((error: unknown) => this.handleError(error));
   };
 
   private onClick = (event: MouseEvent) => {
@@ -130,6 +148,7 @@ export class Workbench {
   };
 
   async navigate(route: Route) {
+    if (this.importing) { this.notify('正在导入文件，请稍候。'); return; }
     if (this.editor && !this.editor.canLeave()) return;
     history.pushState(null, '', routeHref(route)); await this.openRoute(route);
   }
@@ -173,7 +192,7 @@ export class Workbench {
     document.title = `${title} · OfficeLab`;
     const crumbs = this.page.breadcrumbs.map((crumb) => `<span class="crumb-separator">/</span><a href="${routeHref({ space: this.route.space, folder: crumb.id })}" data-nav>${html(crumb.name)}</a>`).join('');
     this.part('breadcrumbs').innerHTML = `<a href="${routeHref(this.route.view === 'shared' ? { view: 'shared' } : { space: this.route.space })}" data-nav>${html(title)}</a>${crumbs}`;
-    this.part('content').innerHTML = `<section class="file-browser"><div class="page-heading"><div><h1>${html(this.page.breadcrumbs.at(-1)?.name ?? title)}</h1><p class="ws-muted">${this.route.view === 'shared' ? '与你共享的文件和文件夹' : '管理文件，与同事共同编辑'}</p></div><div class="heading-actions">${space?.type === 'team' ? '<button class="ws-button" data-action="team-members">团队成员</button>' : ''}<button class="ws-icon-button" data-action="refresh" aria-label="刷新文件列表" title="刷新">↻</button>${this.page.canCreate ? '<details class="new-menu"><summary class="ws-button primary">＋ 新建</summary><div><button data-action="create-sheet" aria-label="新建表格">表格</button><button data-action="create-folder" aria-label="新建文件夹">文件夹</button></div></details>' : ''}</div></div>
+    this.part('content').innerHTML = `<section class="file-browser"><div class="page-heading"><div><h1>${html(this.page.breadcrumbs.at(-1)?.name ?? title)}</h1><p class="ws-muted">${this.route.view === 'shared' ? '与你共享的文件和文件夹' : '管理文件，与同事共同编辑'}</p></div><div class="heading-actions">${space?.type === 'team' ? '<button class="ws-button" data-action="team-members">团队成员</button>' : ''}<button class="ws-icon-button" data-action="refresh" aria-label="刷新文件列表" title="刷新">↻</button>${this.page.canCreate ? `<button class="ws-button" data-action="import-office" aria-label="导入 Office 文件">导入文件</button><input data-office-import type="file" accept=".xlsx,.docx,.pptx" hidden><details class="new-menu"><summary class="ws-button primary">＋ 新建</summary><div>${(Object.keys(OFFICE_FORMATS) as OfficeKind[]).map(kind => `<button data-action="create-${kind}" aria-label="新建${OFFICE_FORMATS[kind].label}">${OFFICE_FORMATS[kind].label}</button>`).join('')}<button data-action="create-folder" aria-label="新建文件夹">文件夹</button></div></details>` : ''}</div></div>
       <div class="file-card"><div class="file-card-toolbar"><label class="file-search"><span>⌕</span><input class="ws-input" data-file-search placeholder="搜索当前文件夹" aria-label="搜索文件"></label><span class="ws-muted" data-part="file-count"></span></div><div class="file-table-heading"><span>名称</span><span>访问权限</span><span>修改时间</span><span class="visually-hidden">操作</span></div><div data-part="rows" class="file-table" role="list"></div></div></section>`;
     this.renderRows();
   }
@@ -185,21 +204,26 @@ export class Workbench {
     target.innerHTML = items.length ? items.map((item) => {
       const link = item.kind === 'folder' ? routeHref({ space: item.spaceId, folder: item.id }) : routeHref({ document: item.documentId });
       return `<div class="file-row" role="listitem"><a class="file-name" href="${link}" data-nav><span class="file-icon ${item.kind}">${symbols[item.kind]}</span><span>${html(item.name)}</span></a><span class="access-column"><span class="role-badge ${item.role === 'viewer' ? '' : 'editable'}">${roleLabel(item.role)}</span></span><span class="date-column">${html(date(item.updatedAt))}</span><details class="row-actions"><summary class="ws-icon-button" aria-label="${html(item.name)}的操作">⋯</summary><div><button aria-label="分享" data-action="share-node" data-node="${html(item.id)}">分享</button>${item.canRename ? `<button aria-label="重命名" data-action="rename-node" data-node="${html(item.id)}">重命名</button>` : ''}${item.canDelete ? `<button class="danger-text" aria-label="移到回收站" data-action="delete-node" data-node="${html(item.id)}">移到回收站</button>` : ''}</div></details></div>`;
-    }).join('') : `<div class="empty-state"><span class="empty-icon">▱</span><h2>${this.search ? '没有找到匹配文件' : '这里还没有文件'}</h2><p>${this.search ? '换一个名称试试。' : this.page.canCreate ? '从右上角新建一份表格或文件夹。' : '获得文件授权后，即可在这里打开。'}</p></div>`;
+    }).join('') : `<div class="empty-state"><span class="empty-icon">▱</span><h2>${this.search ? '没有找到匹配文件' : '这里还没有文件'}</h2><p>${this.search ? '换一个名称试试。' : this.page.canCreate ? '从右上角新建表格、文档、演示，或导入已有文件。' : '获得文件授权后，即可在这里打开。'}</p></div>`;
   }
 
   private async openDocument(id: string, generation: number) {
     const bootstrap = await this.request<DocumentBootstrap>(`/poc/api/documents/${encodeURIComponent(id)}`);
     if (generation !== this.routeVersion) return;
-    this.currentNode = bootstrap.node ?? { id: bootstrap.nodeId ?? id, name: bootstrap.title, kind: 'sheet', documentId: id,
+    const kind = bootstrap.kind ?? (bootstrap.node?.kind === 'folder' ? undefined : bootstrap.node?.kind) ?? 'sheet';
+    if (!Object.hasOwn(OFFICE_FORMATS, kind)) throw new Error('此文件类型暂不支持打开。');
+    bootstrap.kind = kind;
+    this.currentNode = bootstrap.node ?? { id: bootstrap.nodeId ?? id, name: bootstrap.title, kind, documentId: id,
       spaceId: bootstrap.spaceId ?? '', parentId: bootstrap.parentId ?? null, updatedAt: '', role: bootstrap.role,
       canRename: bootstrap.canRename, canManage: bootstrap.canManage };
     this.route = { ...this.route, space: this.currentNode.spaceId };
     const folderRoute = { space: this.currentNode.spaceId, ...(this.currentNode.parentId ? { folder: this.currentNode.parentId } : {}) };
     this.part('breadcrumbs').innerHTML = `<a href="${routeHref(folderRoute)}" data-nav>${html(this.spaceName(this.currentNode.spaceId))}</a><span class="crumb-separator">/</span><span data-part="document-crumb">${html(bootstrap.title)}</span>`;
-    this.part('content').innerHTML = `<section class="document-workspace"><div class="document-heading"><a class="ws-icon-button" href="${routeHref(folderRoute)}" data-nav aria-label="返回文件列表">‹</a><span class="file-icon sheet">${symbols.sheet}</span><h1 data-part="document-title">${html(bootstrap.title)}</h1><span class="role-badge">${roleLabel(bootstrap.role)}</span><span class="heading-spacer"></span>${this.currentNode.canRename ? '<button class="ws-button subtle" data-action="rename-current">重命名</button>' : ''}<button class="ws-button" data-action="share-current">分享</button></div><div data-part="editor-host" class="editor-host"></div></section>`;
+    this.part('content').innerHTML = `<section class="document-workspace" data-office-kind="${kind}"><div class="document-heading"><a class="ws-icon-button" href="${routeHref(folderRoute)}" data-nav aria-label="返回文件列表">‹</a><span class="file-icon ${kind}" title="${OFFICE_FORMATS[kind].label}">${symbols[kind]}</span><h1 data-part="document-title">${html(bootstrap.title)}</h1><span class="role-badge">${roleLabel(bootstrap.role)}</span><span class="heading-spacer"></span>${this.currentNode.canRename ? '<button class="ws-button subtle" data-action="rename-current">重命名</button>' : ''}<button class="ws-button" data-action="share-current">分享</button></div><div data-part="editor-host" class="editor-host"></div></section>`;
     document.title = `${bootstrap.title} · OfficeLab`; this.updateNavigation();
     const mount = this.options.mountEditor ?? (async (container, data, changed) => {
+      if (data.kind === 'doc') { const { DocumentSession } = await import('./document-session.js'); return new DocumentSession(container, data, changed); }
+      if (data.kind === 'slide') { const { PresentationSession } = await import('./presentation-session.js'); return new PresentationSession(container, data, changed); }
       const { EditorSession } = await import('./editor-session.js'); return new EditorSession(container, data, changed);
     });
     const editor = await mount(this.part('editor-host'), bootstrap, (name) => {
@@ -208,6 +232,34 @@ export class Workbench {
       document.title = `${name} · OfficeLab`;
     });
     if (generation !== this.routeVersion) editor.dispose(); else this.editor = editor;
+  }
+
+  private async importOfficeFile(file: File) {
+    if (this.importing) return;
+    if (!this.page.canCreate || !this.route.space || this.route.document || this.route.view) throw new Error('当前目录没有新建文件的权限。');
+    const kind = officeKindFromFilename(file.name);
+    if (!kind) throw new Error('请选择 XLSX、DOCX 或 PPTX 文件。');
+    const name = file.name.slice(0, -(OFFICE_FORMATS[kind].extension.length + 1)).trim() || OFFICE_FORMATS[kind].defaultName;
+    const generation = this.routeVersion;
+    this.importing = true;
+    this.notify(`正在导入“${file.name}”…`);
+    let created = false;
+    try {
+      const result = await this.request<{ id: string; documentId?: string }>('/api/documents', { method: 'POST', ...jsonBody({
+        spaceId: this.route.space, parentId: this.route.folder ?? null, name, kind,
+      }) });
+      created = true;
+      if (generation !== this.routeVersion) throw new Error('文件已创建，但页面已关闭，尚未导入内容。');
+      const route = { document: result.documentId ?? result.id };
+      history.pushState(null, '', routeHref(route)); await this.openRoute(route);
+      const editor = this.editor;
+      if (!editor?.importFile) throw new Error('编辑器未就绪，尚未导入内容。');
+      await editor.importFile(file, { confirmReplace: false });
+      if (editor === this.editor) this.notify(`已导入“${file.name}”。`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '导入未能完成。';
+      throw new Error(created ? `${message} 新文件已保留；请重新导入，或将空文件移到回收站。` : message);
+    } finally { this.importing = false; }
   }
 
   private async openTrash(generation: number) {
@@ -224,21 +276,27 @@ export class Workbench {
   private async action(action: string, nodeId?: string) {
     this.root.querySelectorAll<HTMLDetailsElement>('details[open]').forEach((item) => { item.open = false; });
     if (action === 'toggle-sidebar') { this.part('sidebar').classList.toggle('mobile-open'); return; }
-    if (action === 'refresh') { await this.openRoute(this.route); return; }
+    if (this.importing) { this.notify('正在导入文件，请稍候。'); return; }
+    if (action === 'import-office') { this.root.querySelector<HTMLInputElement>('[data-office-import]')?.click(); return; }
+    if (action === 'refresh') { if (!this.editor || this.editor.canLeave()) await this.openRoute(this.route); return; }
     if (action === 'account') { this.dialogs.account(this.session, (session) => { this.session = session; }); return; }
     if (action === 'logout') {
       if (this.editor && !this.editor.canLeave()) return;
       await this.request('/api/auth/logout', { method: 'POST' }); this.editor?.dispose(); this.editor = null;
-      this.session = await this.request<WorkspaceSession>('/api/session'); this.root.removeEventListener('click', this.onClick); this.root.removeEventListener('input', this.onInput); this.renderLogin(); return;
+      this.session = await this.request<WorkspaceSession>('/api/session'); this.root.removeEventListener('click', this.onClick); this.root.removeEventListener('input', this.onInput); this.root.removeEventListener('change', this.onChange); this.renderLogin(); return;
     }
     if (action === 'create-team') { await this.dialogs.name('新建团队空间', '', async (name) => {
       const space = await this.request<SpaceItem>('/api/team-spaces', { method: 'POST', ...jsonBody({ name, publicRead: false }) });
       await this.loadSpaces(); this.renderSpaces(); await this.navigate({ space: space.id });
     }); return; }
     if (action === 'team-members') { const space = this.spaces.find((item) => item.id === this.route.space); if (space) await this.dialogs.team(space); return; }
-    if (action === 'create-sheet' || action === 'create-folder') { await this.dialogs.name(action === 'create-sheet' ? '新建表格' : '新建文件夹', action === 'create-sheet' ? '未命名表格' : '新建文件夹', async (name) => {
-      if (action === 'create-folder') { await this.request('/api/folders', { method: 'POST', ...jsonBody({ spaceId: this.route.space, parentId: this.route.folder ?? null, name }) }); await this.openRoute(this.route); }
-      else { const result = await this.request<{ id: string; documentId?: string }>('/api/documents', { method: 'POST', ...jsonBody({ spaceId: this.route.space, parentId: this.route.folder ?? null, name }) }); await this.navigate({ document: result.documentId ?? result.id }); }
+    const createKind = (Object.keys(OFFICE_FORMATS) as OfficeKind[]).find(kind => action === `create-${kind}`);
+    if (createKind || action === 'create-folder') {
+      if (!this.page.canCreate || !this.route.space || this.route.view || this.route.document) throw new Error('当前目录没有新建文件的权限。');
+      const destination = { spaceId: this.route.space, parentId: this.route.folder ?? null };
+      await this.dialogs.name(createKind ? `新建${OFFICE_FORMATS[createKind].label}` : '新建文件夹', createKind ? OFFICE_FORMATS[createKind].defaultName : '新建文件夹', async (name) => {
+      if (action === 'create-folder') { await this.request('/api/folders', { method: 'POST', ...jsonBody({ ...destination, name }) }); await this.navigate({ space: destination.spaceId, ...(destination.parentId ? { folder: destination.parentId } : {}) }); }
+      else { const result = await this.request<{ id: string; documentId?: string }>('/api/documents', { method: 'POST', ...jsonBody({ ...destination, name, kind: createKind }) }); await this.navigate({ document: result.documentId ?? result.id }); }
     }); return; }
     if (action === 'restore-trash' && nodeId) { await this.request(`/api/trash-batches/${encodeURIComponent(nodeId)}/restore`, { method: 'POST', ...jsonBody({}) }); await this.openRoute(this.route); this.notify('文件已恢复。'); return; }
     const node = action.endsWith('current') ? this.currentNode : this.page.items.find((item) => item.id === nodeId);
@@ -246,7 +304,7 @@ export class Workbench {
     if (action.startsWith('share-')) { await this.dialogs.share(node, this.spaces); return; }
     if (action.startsWith('rename-')) { await this.dialogs.name('重命名', node.name, async (name) => {
       await this.request(`/api/nodes/${encodeURIComponent(node.id)}`, { method: 'PATCH', ...jsonBody({ name }) });
-      if (!this.route.document) await this.openRoute(this.route); else { node.name = name; this.part('document-title').textContent = name; this.part('document-crumb').textContent = name; }
+      if (!this.route.document) await this.openRoute(this.route); else { node.name = name; this.part('document-title').textContent = name; this.part('document-crumb').textContent = name; this.editor?.setTitle?.(name); document.title = `${name} · OfficeLab`; }
     }); return; }
     if (action === 'delete-node' && confirm(`将“${node.name}”移到回收站？`)) {
       await this.request(`/api/nodes/${encodeURIComponent(node.id)}`, { method: 'DELETE' }); await this.openRoute(this.route); this.notify('已移到回收站。');
@@ -256,6 +314,7 @@ export class Workbench {
   private handleError(error: unknown) {
     if (error instanceof WorkspaceError && error.status === 401) {
       this.editor?.dispose(); this.editor = null; this.root.removeEventListener('click', this.onClick); this.root.removeEventListener('input', this.onInput);
+      this.root.removeEventListener('change', this.onChange);
       this.session = { ...this.session, authenticated: false }; this.renderLogin(); return;
     }
     this.notify(error instanceof Error ? error.message : '操作未能完成，请重试。');
@@ -267,6 +326,7 @@ export class Workbench {
   dispose() {
     this.routeVersion++; this.editor?.dispose(); this.editor = null;
     this.root.removeEventListener('click', this.onClick); this.root.removeEventListener('input', this.onInput);
-    window.removeEventListener('popstate', this.popstate); this.root.replaceChildren();
+    this.root.removeEventListener('change', this.onChange);
+    window.removeEventListener('popstate', this.popstate); window.removeEventListener('beforeunload', this.beforeUnload); this.root.replaceChildren();
   }
 }

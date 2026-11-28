@@ -1,0 +1,13 @@
+Univer Community is an independent community application and publication project.
+
+The Workspace product modules and Univer community SDK retain the DreamNum
+copyright notices and Apache-2.0 license shipped with their respective sources.
+
+The separately built PPTist browser application and its adaptations under
+integrations/pptist are provided under AGPL-3.0-only. They retain the upstream
+PPTist copyright notices. A running deployment provides the exact corresponding
+source at /presentation/source.tar.gz, the license at /presentation/LICENSE.txt,
+and bundled dependency notices at /presentation/THIRD-PARTY-NOTICES.txt.
+
+Other dependencies retain their respective licenses. The Apache-2.0 license of
+this repository does not replace the licenses of separately licensed components.

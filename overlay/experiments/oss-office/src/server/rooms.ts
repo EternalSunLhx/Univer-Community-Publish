@@ -5,7 +5,7 @@ import { documentTypes, initializeDocument, listSheets, readDocument, validateDo
 import { MAX_DOCUMENT_BYTES, MAX_UPDATE_BYTES } from './config.js';
 import { HttpError, identifier, invalid } from './errors.js';
 import { assetUrl, DocumentStore } from './store.js';
-import { type OfficeAuthority, type DocumentAccess } from './authority.js';
+import { authorizeDocument, type OfficeAuthority, type DocumentAccess } from './authority.js';
 import { assertClientChange } from './client-policy.js';
 
 export interface Peer { socket: WebSocket; documentId: string; cookie: string }
@@ -46,6 +46,7 @@ export class Rooms {
   }
 
   private async load(id: string): Promise<Room> {
+    if ((await this.store.record(id)).kind !== 'sheet') throw new HttpError(415, 'DOCUMENT_KIND_MISMATCH', 'Word documents and presentations use the snapshot API.');
     const cached = this.rooms.get(id);
     if (cached) return cached;
     const document = new Y.Doc();
@@ -59,13 +60,11 @@ export class Rooms {
   }
 
   async authorize(id: string, cookie: string, write = false): Promise<DocumentAccess> {
-    const access = await this.workspace.access(id, cookie, write);
-    const record = await this.store.record(id);
-    if (record.nodeId !== access.nodeId) throw new HttpError(403, 'FORBIDDEN', 'The document binding is invalid.');
-    return access;
+    return (await authorizeDocument(this.store, this.workspace, id, cookie, write)).access;
   }
 
   async create(cookie: string, input: unknown) {
+    if (input && typeof input === 'object' && !Array.isArray(input) && 'kind' in input && input.kind !== 'sheet') throw new HttpError(415, 'DOCUMENT_KIND_MISMATCH', 'Use the native Office creation API for this document kind.');
     const record = await this.workspace.create(cookie, input);
     const document = new Y.Doc();
     try {
@@ -79,6 +78,7 @@ export class Rooms {
     const access = await this.authorize(id, cookie);
     return this.run(id, async (room) => ({
       id, title: access.title, role: access.role, user: access.user, schemaVersion: 1,
+      kind: 'sheet' as const, transport: 'yjs' as const,
       nodeId: access.nodeId, spaceId: access.spaceId, parentId: access.parentId,
       canManage: access.canManage, canRename: access.canRename,
       websocketUrl: `/poc/ws/${id}`, version: documentVersion(room.document), epoch: epoch(room.document),

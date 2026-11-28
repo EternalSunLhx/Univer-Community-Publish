@@ -35,7 +35,7 @@ export class WorkspaceDialogs {
       let sharing = await this.request<Sharing & { scope?: string }>(`/api/nodes/${encodeURIComponent(node.id)}/sharing`);
       if (!dialog.isConnected) return;
       const team = sharing.scope === 'team' || spaces.find((space) => space.id === node.spaceId)?.type === 'team';
-      const link = node.kind === 'sheet' && node.documentId ? documentUrl(node.documentId)
+      const link = node.kind !== 'folder' && node.documentId ? documentUrl(node.documentId)
         : (() => { const value = new URL(location.href); value.search = ''; value.searchParams.set('space', node.spaceId); value.searchParams.set('folder', node.id); return value.href; })();
       body.innerHTML = `<p class="ws-muted">${team ? '此文件继承团队空间的成员权限，请在团队成员中管理访问。' : '邀请成员查看或编辑此文件。目录中的子文件会继承相应权限。'}</p>
         ${!team && sharing.canManage ? '<form data-invite class="ws-invite"><label class="ws-field">添加成员<input class="ws-input" data-user-query placeholder="搜索姓名或用户名" autocomplete="off"></label><select class="ws-select" data-user-result aria-label="选择用户"><option value="">请输入至少两个字符</option></select><select class="ws-select" data-role aria-label="访问权限"><option value="viewer">只读</option><option value="editor">可编辑</option></select><button class="ws-button primary" type="submit">邀请</button></form>' : ''}

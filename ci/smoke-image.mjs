@@ -109,6 +109,50 @@ export async function smokeImage(image, receipt) {
     const bytes = new Uint8Array(await exported.arrayBuffer());
     assert.ok(bytes.length > 100 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4, 'Export must contain an XLSX ZIP archive.');
     checks.push('xlsx-export');
+    for (const kind of ['doc', 'slide']) {
+      const creation = await request('/api/documents', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ spaceId: space.id, parentId: null, name: `Disposable ${kind}`, kind }) }, cookie);
+      assert.equal(creation.status, 201, `Creating ${kind} failed.`);
+      const file = await creation.json();
+      const opened = await request(`/poc/api/documents/${file.id}/content`, {}, cookie);
+      assert.equal(opened.status, 200); const content = await opened.json();
+      assert.equal(content.kind, kind);
+      if (kind === 'doc') content.model.snapshot.body.dataStream = 'Word durable smoke\r\n';
+      else content.model.snapshot.slides[0].elements.push({ id: 'smoke-text', type: 'text', left: 10, top: 10, width: 200, height: 60,
+        rotate: 0, content: '<p>PPT durable smoke</p>', defaultFontName: 'Arial', defaultColor: '#333333' });
+      const saved = await request(`/poc/api/documents/${file.id}/content`, { method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ baseVersion: content.version, operationId: `smoke-${kind}`, model: content.model }) }, cookie);
+      assert.equal(saved.status, 200, `${kind} save failed.`); const acknowledged = await saved.json();
+      const reopened = await request(`/poc/api/documents/${file.id}/content`, {}, cookie);
+      assert.equal(reopened.status, 200); assert.deepEqual((await reopened.json()).model, acknowledged.model);
+      checks.push(`${kind}-creation-and-durable-content`);
+      if (kind === 'doc') {
+        const exported = await request(`/poc/api/documents/${file.id}/export`, {}, cookie);
+        assert.equal(exported.status, 200, 'DOCX export failed.');
+        assert.match(exported.headers.get('content-type') ?? '', /wordprocessingml\.document/u);
+        const zip = new Uint8Array(await exported.arrayBuffer());
+        assert.ok(zip.length > 100 && zip[0] === 0x50 && zip[1] === 0x4b);
+        checks.push('docx-export');
+      }
+    }
+    const presentation = await request('/presentation/index.html');
+    assert.equal(presentation.status, 200); const pptHtml = await presentation.text();
+    assert.match(pptHtml, /Content-Security-Policy/u);
+    const pptScripts = [...pptHtml.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/giu)].map(match => match[1]);
+    assert.ok(pptScripts.length > 0);
+    for (const script of pptScripts) {
+      const url = new URL(script, `${base}/presentation/index.html`); assert.equal(url.origin, base);
+      const asset = await request(url.pathname); assert.equal(asset.status, 200);
+      assert.ok((await asset.arrayBuffer()).byteLength > 100);
+    }
+    const component = await request('/presentation/component.json'); assert.equal(component.status, 200);
+    const identity = await component.json(); assert.equal(identity.license, 'AGPL-3.0-only');
+    assert.match(identity.commit, /^[a-f0-9]{40}$/u); assert.equal(identity.nativeEditablePptx, true);
+    const license = await request('/presentation/LICENSE.txt'); assert.equal(license.status, 200);
+    assert.match(await license.text(), /GNU AFFERO GENERAL PUBLIC LICENSE/u);
+    const source = await request('/presentation/source.tar.gz'); assert.equal(source.status, 200);
+    assert.ok((await source.arrayBuffer()).byteLength > 1000);
+    checks.push('presentation-editor-and-corresponding-source');
     if (interrupted) throw new Error('Image smoke verification interrupted.');
     result = { status: 'PASS', image_id: image, platform: 'linux/amd64', user: '1026:100', persistentMounts: 0,
       checks, completed_at: new Date().toISOString(), elapsed_ms: Date.now() - started };

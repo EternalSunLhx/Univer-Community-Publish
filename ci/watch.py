@@ -52,10 +52,8 @@ def published_receipt(api, target, components, fingerprint, source_checker):
                 continue
             for key, previous in receipt['components'].items():
                 current = components.get(key)
-                if (current and previous['identity']['repository'] == current['identity']['repository']
-                        and previous['identity']['tag'] == current['identity']['tag']
-                        and previous['identity'] != current['identity']):
-                    raise ValueError('Previously recorded official component version changed its immutable identity')
+                if current:
+                    common.assert_component_identity_continuity(previous['identity'], current['identity'])
             if receipt['fingerprint'] != fingerprint:
                 continue
             tag = common.receipt_publication_tag(receipt)

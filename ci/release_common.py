@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import base64
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 UPSTREAM = 'dream-num/univer-workspace'
 WORKFLOW = 'synology-release.yml'
@@ -19,6 +21,16 @@ REPOSITORY = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 SNAPSHOT_FIELDS = frozenset(('repository', 'release_id', 'tag', 'tag_object', 'commit', 'tree', 'published_at', 'html_url'))
 RECEIPT_PREFIX = '<!-- univer-community-release:'
 VERSION = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
+TAG_FIELDS = frozenset(('kind', 'repository', 'tag', 'tag_object', 'commit', 'tree', 'committed_at', 'html_url'))
+BRANCH_FIELDS = frozenset(('kind', 'repository', 'branch', 'commit', 'tree', 'committed_at', 'html_url'))
+
+
+def checked_ref(value):
+    if (not isinstance(value, str) or len(value) > 200 or not re.fullmatch(r'[A-Za-z0-9_@+./-]+', value)
+            or any(part in ('', '.', '..') or part.endswith('.lock') for part in value.split('/'))
+            or '..' in value or value.endswith('.')):
+        raise ValueError('Expected an explicit bounded Git ref name')
+    return value
 
 
 def checked_sha(value):
@@ -114,24 +126,42 @@ def require_json(api, path):
 
 
 def validate_component_identity(record, spec=None):
-    if (not isinstance(record, dict) or set(record) != SNAPSHOT_FIELDS
-            or not isinstance(record.get('repository'), str) or not REPOSITORY.fullmatch(record['repository'])
-            or not isinstance(record.get('tag'), str) or not re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+', record['tag'])):
+    if (not isinstance(record, dict) or not isinstance(record.get('repository'), str)
+            or not REPOSITORY.fullmatch(record['repository'])):
         raise ValueError('Incomplete official source identity')
-    if spec is not None and (record['repository'] != spec['repository'] or not re.fullmatch(spec['tag_pattern'], record['tag'])):
-        raise ValueError('Component release differs from its configured repository/tag pattern')
-    positive(record['release_id'])
-    for field in ('tag_object', 'commit', 'tree'):
+    kind = record.get('kind', 'release')
+    expected = {'release': SNAPSHOT_FIELDS, 'tag': TAG_FIELDS, 'branch': BRANCH_FIELDS}.get(kind) if isinstance(kind, str) else None
+    if expected is None or set(record) != expected:
+        raise ValueError('Incomplete official source identity')
+    if spec is not None and (record['repository'] != spec['repository']
+            or kind != {'releases': 'release', 'tags': 'tag', 'branch': 'branch'}[spec.get('source', 'releases')]):
+        raise ValueError('Component source differs from its configured repository/source kind')
+    for field in ('commit', 'tree'):
         checked_sha(record[field])
-    timestamp(record['published_at'])
-    if record['html_url'] != 'https://github.com/' + record['repository'] + '/releases/tag/' + record['tag']:
-        raise ValueError('Official release URL differs from its source identity')
+    prefix = 'https://github.com/' + record['repository']
+    if kind == 'release':
+        if not isinstance(record.get('tag'), str) or not re.fullmatch(r'v?[0-9]+\.[0-9]+\.[0-9]+', record['tag']):
+            raise ValueError('Invalid official stable release tag')
+        positive(record['release_id']); checked_sha(record['tag_object']); timestamp(record['published_at'])
+        url = prefix + '/releases/tag/' + record['tag']
+    elif kind == 'tag':
+        checked_ref(record['tag']); checked_sha(record['tag_object']); timestamp(record['committed_at'])
+        url = prefix + '/tree/' + record['tag']
+    else:
+        checked_ref(record['branch']); timestamp(record['committed_at'])
+        if spec is not None and record['branch'] != spec['branch']:
+            raise ValueError('Component branch differs from its configured branch')
+        url = prefix + '/commit/' + record['commit']
+    if spec is not None and kind != 'branch' and not re.fullmatch(spec['tag_pattern'], record['tag']):
+        raise ValueError('Component tag differs from its configured tag pattern')
+    if record['html_url'] != url:
+        raise ValueError('Official source URL differs from its source identity')
     return dict(record)
 
 
 def validate_snapshot(record):
     value = validate_component_identity(record)
-    if value['repository'] != UPSTREAM:
+    if value['repository'] != UPSTREAM or 'kind' in value:
         raise ValueError('Workspace source must use its configured official repository')
     checked_tag(value['tag'])
     return value
@@ -184,13 +214,31 @@ def component_specs(config):
         if (not isinstance(spec, dict) or not isinstance(spec.get('id'), str)
                 or not re.fullmatch(r'[a-z][a-z0-9-]*', spec['id']) or spec['id'] in result
                 or not isinstance(spec.get('repository'), str) or not REPOSITORY.fullmatch(spec['repository'])
-                or not isinstance(spec.get('tag_pattern'), str) or len(spec['tag_pattern']) > 256):
+                or spec.get('source', 'releases') not in ('releases', 'tags', 'branch')):
             raise ValueError('Invalid or duplicate production component specification')
-        pattern = re.compile(spec['tag_pattern'])
-        if pattern.groups != 1:
-            raise ValueError('Component tag pattern must capture exactly one stable version')
+        source = spec.get('source', 'releases')
+        if source != 'branch':
+            if not isinstance(spec.get('tag_pattern'), str) or len(spec['tag_pattern']) > 256:
+                raise ValueError('Component stable tag pattern is required')
+            pattern = re.compile(spec['tag_pattern'])
+            if pattern.groups != 1:
+                raise ValueError('Component tag pattern must capture exactly one stable version')
+        else:
+            checked_ref(spec.get('branch'))
+            if 'tag_pattern' in spec:
+                raise ValueError('A branch source must not impersonate a stable release tag')
+        if source in ('tags', 'branch'):
+            if source == 'tags':
+                checked_ref(spec.get('tag_prefix'))
+            path = spec.get('package_path')
+            if (not isinstance(path, str) or len(path) > 200 or not re.fullmatch(r'[A-Za-z0-9_./-]+', path)
+                    or any(part in ('', '.', '..') for part in path.split('/')) or not path.endswith('package.json')
+                    or not isinstance(spec.get('package_name'), str)
+                    or not re.fullmatch(r'(?:@[a-z0-9._-]+/)?[a-z0-9._-]+', spec['package_name'])):
+                raise ValueError('A tag/branch source requires an explicit package name and manifest path')
         result[spec['id']] = spec
-    if result.get('workspace', {}).get('repository') != UPSTREAM:
+    if (result.get('workspace', {}).get('repository') != UPSTREAM
+            or result['workspace'].get('source', 'releases') != 'releases'):
         raise ValueError('The component registry must include the official Workspace')
     return result
 
@@ -263,6 +311,14 @@ def _release_summary(body, fallback):
 
 
 def component_snapshot(api, spec):
+    if spec.get('source', 'releases') == 'branch':
+        identity, message = _git_source_snapshot(api, spec['repository'], 'branch', spec['branch'])
+        version = _package_version(api, spec, identity['commit'])
+        validate_component_identity(identity, spec)
+        return {'identity': identity, 'version': version,
+                'summary': _release_summary(message, spec['id'] + ' commit ' + identity['commit'][:12])}
+    if spec.get('source') == 'tags':
+        return _tag_component_snapshot(api, spec)
     candidates = []
     for page in range(1, 4):
         status, releases = api.request('GET', f'/repos/{spec["repository"]}/releases?per_page=100&page={page}')
@@ -291,6 +347,121 @@ def component_snapshot(api, spec):
             'summary': _release_summary(release.get('body'), spec['id'] + ' ' + version)}
 
 
+def _git_source_snapshot(api, repository, kind, name, *, pinned_commit=None):
+    """Resolve a tag, or verify an already selected branch commit without moving it."""
+    checked_ref(name)
+    prefix = '/repos/' + repository + '/'
+    original = None
+    if pinned_commit is None:
+        collection = 'tags' if kind == 'tag' else 'heads'
+        ref = require_json(api, prefix + 'git/ref/' + collection + '/' + quote(name, safe=''))
+        if ref.get('ref') != 'refs/' + collection + '/' + name or not isinstance(ref.get('object'), dict):
+            raise ValueError('Official source lookup returned a different ref')
+        obj = ref['object']; original = checked_sha(obj.get('sha')); seen = set()
+        while kind == 'tag' and obj.get('type') == 'tag':
+            identity = checked_sha(obj.get('sha'))
+            if identity in seen or len(seen) >= 8:
+                raise ValueError('Official annotated tag chain is cyclic or too deep')
+            seen.add(identity)
+            annotation = require_json(api, prefix + 'git/tags/' + identity)
+            if annotation.get('sha') != identity or not isinstance(annotation.get('object'), dict):
+                raise ValueError('Official annotated tag object differs')
+            obj = annotation['object']
+        if obj.get('type') != 'commit':
+            raise ValueError('Official source ref must resolve to a commit')
+        commit = checked_sha(obj.get('sha'))
+    else:
+        if kind != 'branch':
+            raise ValueError('Only a branch snapshot can verify an immutable selected commit')
+        commit = checked_sha(pinned_commit)
+    value = require_json(api, prefix + 'git/commits/' + commit)
+    if (value.get('sha') != commit or not isinstance(value.get('tree'), dict)
+            or not isinstance(value.get('committer'), dict) or not isinstance(value.get('message'), str)):
+        raise ValueError('Official commit lookup returned a different or incomplete identity')
+    record = {'kind': kind, 'repository': repository, 'commit': commit, 'tree': value['tree'].get('sha'),
+              'committed_at': value['committer'].get('date')}
+    if kind == 'tag':
+        record.update(tag=name, tag_object=original, html_url='https://github.com/' + repository + '/tree/' + name)
+    else:
+        record.update(branch=name, html_url='https://github.com/' + repository + '/commit/' + commit)
+    return validate_component_identity(record), value['message']
+
+
+def _package_version(api, spec, commit):
+    path = spec['package_path']
+    value = require_json(api, '/repos/' + spec['repository'] + '/contents/' + path + '?ref=' + checked_sha(commit))
+    if (value.get('type') != 'file' or value.get('path') != path or value.get('encoding') != 'base64'
+            or type(value.get('size')) is not int or not 0 < value['size'] <= 256 * 1024
+            or not isinstance(value.get('content'), str) or len(value['content']) > 360 * 1024):
+        raise ValueError('Official package manifest is missing, redirected, or too large')
+    try:
+        raw = base64.b64decode(''.join(value['content'].split()), validate=True)
+        if len(raw) != value['size']:
+            raise ValueError()
+        expected = hashlib.sha1(b'blob ' + str(len(raw)).encode('ascii') + b'\0' + raw).hexdigest()
+        if value.get('sha') != expected:
+            raise ValueError()
+        package = json.loads(raw.decode('utf-8'))
+    except (ValueError, UnicodeError):
+        raise ValueError('Official package manifest does not match its Git blob identity') from None
+    if (not isinstance(package, dict) or package.get('name') != spec['package_name']
+            or not isinstance(package.get('version'), str) or not VERSION.fullmatch(package['version'])):
+        raise ValueError('Official package name/version differs from the selected source')
+    return package['version']
+
+
+def _tag_component_snapshot(api, spec):
+    candidates = []
+    # Matching refs is an unpaginated Git API; a package prefix avoids walking
+    # thousands of unrelated monorepo tags or trusting their date/name order.
+    prefix = checked_ref(spec['tag_prefix'])
+    status, tags = api.request('GET', '/repos/' + spec['repository'] + '/git/matching-refs/tags/' + quote(prefix, safe=''))
+    if status != 200 or not isinstance(tags, list) or len(tags) > 2000:
+        raise RuntimeError('Could not inspect bounded official component stable tags')
+    for tag in tags:
+        if (not isinstance(tag, dict) or not isinstance(tag.get('ref'), str)
+                or not tag['ref'].startswith('refs/tags/' + prefix)):
+            raise ValueError('Invalid or redirected official tag listing')
+        name = tag['ref'].removeprefix('refs/tags/')
+        match = re.fullmatch(spec['tag_pattern'], name)
+        if match and VERSION.fullmatch(match.group(1)):
+            candidates.append((tuple(map(int, match.group(1).split('.'))), match.group(1), name))
+    if not candidates:
+        raise ValueError('No matching official stable tag for component ' + spec['id'])
+    selected = [item for item in candidates if item[0] == max(candidate[0] for candidate in candidates)]
+    if len(selected) != 1:
+        raise ValueError('Ambiguous highest stable component tag')
+    _, version, name = selected[0]
+    identity, message = _git_source_snapshot(api, spec['repository'], 'tag', name)
+    validate_component_identity(identity, spec)
+    if _package_version(api, spec, identity['commit']) != version:
+        raise ValueError('Official stable tag and its package version differ')
+    return {'identity': identity, 'version': version, 'summary': _release_summary(message, spec['id'] + ' ' + version)}
+
+
+def verify_component_source(api, identity):
+    """Verify selected bytes; a later branch head does not retarget the selection."""
+    expected = validate_component_identity(identity)
+    kind = expected.get('kind', 'release')
+    if kind == 'release':
+        release = require_json(api, f'/repos/{expected["repository"]}/releases/{expected["release_id"]}')
+        actual = _release_snapshot(api, expected['repository'], release)
+    else:
+        actual, _ = _git_source_snapshot(api, expected['repository'], kind,
+            expected['tag'] if kind == 'tag' else expected['branch'],
+            pinned_commit=expected['commit'] if kind == 'branch' else None)
+    if actual != expected:
+        raise ValueError('Official component changed its immutable selected source identity')
+    return actual
+
+
+def assert_component_identity_continuity(previous, current):
+    before, after = validate_component_identity(previous), validate_component_identity(current)
+    if (before['repository'] == after['repository'] and before.get('kind') != 'branch'
+            and after.get('kind') != 'branch' and before.get('tag') == after.get('tag') and before != after):
+        raise ValueError('Previously recorded official component version changed its immutable identity')
+
+
 def validate_components(components, config=None):
     if not isinstance(components, dict) or not 1 <= len(components) <= 32 or 'workspace' not in components:
         raise ValueError('Incomplete component snapshot matrix')
@@ -304,9 +475,11 @@ def validate_components(components, config=None):
                 or len(value['summary'].split()) > 24):
             raise ValueError('Invalid component snapshot')
         identity = validate_component_identity(value['identity'], specs[key] if specs is not None else None)
-        match = re.fullmatch(specs[key]['tag_pattern'], identity['tag']) if specs is not None else re.fullmatch(r'v?(.+)', identity['tag'])
-        if not match or match.group(1) != value['version']:
-            raise ValueError('Component version differs from its immutable release tag')
+        if identity.get('kind') != 'branch':
+            pattern = specs[key]['tag_pattern'] if specs is not None else r'(?:v|.*@)?([0-9]+\.[0-9]+\.[0-9]+)'
+            match = re.fullmatch(pattern, identity['tag'])
+            if not match or match.group(1) != value['version']:
+                raise ValueError('Component version differs from its immutable source tag')
     validate_snapshot(components['workspace']['identity'])
     return components
 
