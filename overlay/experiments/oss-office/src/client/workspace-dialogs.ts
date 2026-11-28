@@ -75,7 +75,9 @@ export class WorkspaceDialogs {
           body.querySelector<HTMLElement>('[data-error]')!.hidden = true;
           button.disabled = true; button.setAttribute('aria-busy', 'true');
           void this.wecom.share({ title: node.name, link, desc: '打开文件后仍需登录并具备访问权限。' }).then(result => {
-            if (result === 'shared' && dialog.isConnected) this.notify('已分享到企业微信。');
+            if (result === 'shared' && dialog.isConnected && dialog.open) {
+              this.notify('已分享到企业微信。'); dialog.close();
+            }
           }).catch((error: unknown) => { if (dialog.isConnected) dialogError(dialog, error); })
             .finally(() => { button.disabled = false; button.removeAttribute('aria-busy'); });
         });

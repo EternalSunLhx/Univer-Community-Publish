@@ -131,7 +131,7 @@ test('the share dialog only shows the WeCom button when configured and preserves
   assert.deepEqual(requests, ['GET /api/nodes/node/sharing']); assert.match(document.querySelector('dialog')!.textContent!, /仍需要登录并具备访问权限/u);
 });
 
-test('a viewer can deliberately share a protected link through the native picker without changing file permissions', async t => {
+test('a viewer can share a protected link through the native picker and only confirmed success closes its dialog', async t => {
   browser(t); const calls: WecomShareLink[] = [], notices: string[] = [], paths: string[] = []; let finish!: () => void;
   const sharing: WecomSharing = { configuration: async () => ({ enabled: true, corpId: 'ww-example' }), share: value => {
     calls.push(value); return new Promise(resolve => { finish = () => resolve('shared'); });
@@ -142,7 +142,8 @@ test('a viewer can deliberately share a protected link through the native picker
   const button = dialog.querySelector<HTMLButtonElement>('button[data-wecom-share]')!; assert.equal(calls.length, 0);
   button.click(); button.click(); assert.equal(calls.length, 1); assert.equal(button.disabled, true);
   assert.deepEqual(calls[0], { title: node.name, link: link.link, desc: '打开文件后仍需登录并具备访问权限。' });
-  finish(); await tick(); assert.equal(button.disabled, false); assert.equal(document.querySelector('dialog'), dialog);
+  finish(); await tick(); assert.equal(button.disabled, false); assert.equal(document.querySelector('dialog'), null);
+  assert.equal(dialog.open, false); assert.equal(dialog.isConnected, false);
   assert.deepEqual(notices, ['已分享到企业微信。']); assert.deepEqual(paths, ['/api/nodes/node/sharing']);
 });
 
@@ -155,10 +156,45 @@ test('native cancellation or failure leaves the share window and copy fallback u
   const dialogs = new WorkspaceDialogs(fetcher, value => notices.push(value), sharing); await dialogs.share(node, []); await tick();
   const dialog = document.querySelector<HTMLDialogElement>('dialog')!, button = dialog.querySelector<HTMLButtonElement>('button[data-wecom-share]')!;
   button.click(); await tick(); assert.deepEqual(notices, []); assert.equal(dialog.querySelector<HTMLElement>('[data-error]')!.hidden, true);
+  assert.equal(document.querySelector('dialog'), dialog); assert.equal(dialog.open, true);
   button.click(); await tick(); assert.match(dialog.querySelector('[data-error]')!.textContent!, /复制链接/u); assert.equal(button.disabled, false);
+  assert.equal(document.querySelector('dialog'), dialog); assert.equal(dialog.open, true);
   assert.equal(dialog.querySelector<HTMLButtonElement>('[data-copy]')!.disabled, false); dialog.close();
   let release!: (config: { enabled: boolean }) => void;
   const pending: WecomSharing = { configuration: () => new Promise(resolve => { release = resolve; }), share: async () => 'shared' };
   await new WorkspaceDialogs(fetcher, () => {}, pending).share(node, []); document.querySelector<HTMLDialogElement>('dialog')!.close();
   release({ enabled: true }); await tick(); assert.equal(document.querySelector('dialog'), null); assert.equal(document.querySelector('button[data-wecom-share]'), null);
+});
+
+test('success from a dismissed share dialog cannot close a later document dialog or produce a stale notification', async t => {
+  browser(t); const notices: string[] = [], completed: (() => void)[] = [];
+  const sharing: WecomSharing = { configuration: async () => ({ enabled: true, corpId: 'ww-example' }), share: () => new Promise(resolve => {
+    completed.push(() => resolve('shared'));
+  }) };
+  const dialogs = new WorkspaceDialogs((async () => reply({ ownerId: 'owner', role: 'viewer', canManage: false, grants: [] })) as typeof fetch,
+    value => notices.push(value), sharing);
+  await dialogs.share(node, []); await tick();
+  const first = document.querySelector<HTMLDialogElement>('dialog')!;
+  first.querySelector<HTMLButtonElement>('button[data-wecom-share]')!.click(); first.close();
+  await dialogs.share({ ...node, id: 'second-node', documentId: 'second-document', name: '另一份文件' }, []); await tick();
+  const second = document.querySelector<HTMLDialogElement>('dialog')!;
+  completed[0]!(); await tick();
+  assert.equal(document.querySelector('dialog'), second); assert.equal(second.open, true); assert.deepEqual(notices, []);
+  assert.match(second.querySelector('h2')!.textContent!, /另一份文件/u);
+  second.querySelector<HTMLButtonElement>('button[data-wecom-share]')!.click(); completed[1]!(); await tick();
+  assert.equal(document.querySelector('dialog'), null); assert.deepEqual(notices, ['已分享到企业微信。']);
+});
+
+test('a successful in-flight share closes only its own captured dialog when another dialog is also open', async t => {
+  browser(t); let complete!: () => void;
+  const sharing: WecomSharing = { configuration: async () => ({ enabled: true, corpId: 'ww-example' }), share: () => new Promise(resolve => {
+    complete = () => resolve('shared');
+  }) };
+  const dialogs = new WorkspaceDialogs((async () => reply({ ownerId: 'owner', role: 'viewer', canManage: false, grants: [] })) as typeof fetch, () => {}, sharing);
+  await dialogs.share(node, []); await tick(); const first = document.querySelector<HTMLDialogElement>('dialog')!;
+  first.querySelector<HTMLButtonElement>('button[data-wecom-share]')!.click();
+  await dialogs.share({ ...node, id: 'later-node', documentId: 'later-document', name: '当前文件' }, []); await tick();
+  const second = [...document.querySelectorAll<HTMLDialogElement>('dialog')].find(dialog => dialog !== first)!;
+  assert.equal(second.open, true); complete(); await tick();
+  assert.equal(first.isConnected, false); assert.equal(document.querySelector('dialog'), second); assert.equal(second.open, true);
 });
