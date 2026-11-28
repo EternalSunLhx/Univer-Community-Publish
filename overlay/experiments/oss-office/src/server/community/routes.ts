@@ -12,6 +12,7 @@ import type { createCommunityAuth } from './auth.js';
 import type { CommunityCatalog, LocalOfficeAuthority } from './catalog.js';
 import { validNodeName } from './document-names.js';
 import type { WecomSharing } from './wecom-sharing.js';
+import { batchIds, trashSelectedNodes } from './batch-deletion.js';
 
 export function nodeItem(node: NodeSummary, kind: OfficeKind = 'sheet') {
   return {
@@ -79,6 +80,15 @@ export function createCommunityRoutes(options: {
   router.delete('/spaces/:id/trash', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);
     response.json(await catalog.trashManagement.empty(user.id, identifier(request.params.id)));
+  });
+  router.post('/spaces/:id/trash/batch-delete', async (request, response) => {
+    const { user } = await authority.principal(request.headers.cookie);
+    const spaceId = identifier(request.params.id), ids = batchIds(request.body, 'batchIds');
+    response.json(await catalog.trashManagement.removeSelected(user.id, spaceId, ids));
+  });
+  router.post('/nodes/batch-trash', async (request, response) => {
+    const { user } = await authority.principal(request.headers.cookie);
+    response.json(await trashSelectedNodes(catalog, user.id, batchIds(request.body, 'nodeIds')));
   });
   router.get('/nodes', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);

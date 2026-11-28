@@ -5,6 +5,8 @@ import type { BlobStore } from '../../../../../apps/workspace/server/src/integra
 import { ApplicationError } from '../../../../../apps/workspace/server/src/middleware/errors.js';
 import { HttpError, invalid } from '../errors.js';
 import type { MutationGate } from './mutation-gate.js';
+import type { BatchItemResult, BatchMutationResult } from '../../shared/batch-operation.js';
+import { batchFailure, batchResult, nodeAncestors } from './batch-deletion.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 export const DEFAULT_TRASH_RETENTION_DAYS = 30;
@@ -102,6 +104,30 @@ export class CommunityTrashManagement {
       await this.expireUploads();
       await this.remove(userId, batch);
       await this.cleanup().catch(() => this.reportCleanupFailure());
+    });
+  }
+
+  async removeSelected(userId: string, spaceId: string, ids: readonly string[]): Promise<BatchMutationResult> {
+    return this.options.mutations.run(async () => {
+      await this.space(userId, spaceId, true);
+      await this.expireUploads();
+      const results = new Map<string, BatchItemResult>();
+      const selected: { batch: Batch; depth: number }[] = [];
+      for (const id of ids) {
+        try {
+          const batch = this.batch(id);
+          if (batch.space_id !== spaceId) { results.set(id, batchFailure(id)); continue; }
+          selected.push({ batch, depth: nodeAncestors(this.options.database, batch.root_node_id).length });
+        } catch (error) { results.set(id, batchFailure(id, error)); }
+      }
+      // Resolve selected nested batches before selected parents. Unselected nested batches
+      // retain the upstream blocker, so selecting a parent never expands the chosen set.
+      for (const item of selected.sort((left, right) => right.depth - left.depth)) {
+        try { await this.remove(userId, item.batch); results.set(item.batch.id, { id: item.batch.id, status: 'deleted' }); }
+        catch (error) { results.set(item.batch.id, batchFailure(item.batch.id, error)); }
+      }
+      await this.cleanup().catch(() => this.reportCleanupFailure());
+      return batchResult(ids.map(id => results.get(id)!));
     });
   }
 

@@ -1,5 +1,6 @@
 import { WorkspaceDialogs } from './workspace-dialogs.js';
 import { TrashBrowser } from './trash-browser.js';
+import { MAX_BATCH_ITEMS, parseBatchResult } from '../shared/batch-operation.js';
 import { escapeHtml as html, jsonBody, requestJson, roleLabel, WorkspaceError, OFFICE_FORMATS, officeKindFromFilename,
   type DocumentBootstrap, type NodeItem, type NodePage, type OfficeKind, type SpaceItem, type WorkspaceSession } from './workspace-api.js';
 
@@ -48,6 +49,10 @@ export class Workbench {
   private currentNode: NodeItem | null = null;
   private editor: EditorHandle | null = null;
   private importing = false;
+  private batchBusy = false;
+  private batchController?: AbortController;
+  private readonly selected = new Set<string>();
+  private batchFeedback: { summary: string; failures: { name: string; reason: string }[] } | null = null;
   private openingCreate: number | null = null;
   private routeVersion = 0;
   private search = '';
@@ -63,10 +68,11 @@ export class Workbench {
   private readonly fetcher;
   private readonly dialogs;
   private readonly beforeUnload = (event: BeforeUnloadEvent) => {
-    if (this.importing) { event.preventDefault(); event.returnValue = ''; }
+    if (this.importing || this.batchBusy) { event.preventDefault(); event.returnValue = ''; }
   };
   private readonly popstate = () => {
     if (this.importing) { history.pushState(null, '', routeHref(this.route)); this.notify('正在导入文件，请稍候。'); return; }
+    if (this.batchBusy) { history.pushState(null, '', routeHref(this.route)); this.notify('正在批量移到回收站，请稍候。'); return; }
     if (this.editor && !this.editor.canLeave()) { history.pushState(null, '', routeHref(this.route)); return; }
     void this.openRoute(parseRoute(location.href));
   };
@@ -96,6 +102,7 @@ export class Workbench {
   private async loadSpaces() { this.spaces = (await this.request<{ spaces: SpaceItem[] }>('/api/spaces')).spaces; }
 
   private renderLogin(register = false) {
+    this.selected.clear(); this.batchFeedback = null; this.batchController?.abort(); this.batchController = undefined; this.batchBusy = false;
     this.editor?.dispose(); this.editor = null;
     this.trashBrowser?.dispose(); this.trashBrowser = null;
     const oauthFailure = new URL(location.href).searchParams.has('oauthError');
@@ -143,18 +150,33 @@ export class Workbench {
 
   private onInput = (event: Event) => {
     const input = (event.target as HTMLElement).closest<HTMLInputElement>('[data-file-search]');
-    if (input) { this.search = input.value; this.renderRows(); }
+    if (input) { if (this.batchBusy) { input.value = this.search; return; } this.search = input.value; this.renderRows(); }
   };
 
   private onChange = (event: Event) => {
     const input = event.target as HTMLInputElement;
+    if (input.matches('[data-file-select],[data-file-select-all]')) {
+      if (this.batchBusy) { this.renderSelection(); return; }
+      const allowed = this.visibleItems().filter(item => item.canDelete);
+      if (input.matches('[data-file-select-all]')) {
+        if (this.selected.size === Math.min(allowed.length, MAX_BATCH_ITEMS)) this.selected.clear();
+        else { this.selected.clear(); for (const item of allowed.slice(0, MAX_BATCH_ITEMS)) this.selected.add(item.id);
+          if (allowed.length > MAX_BATCH_ITEMS) this.notify(`一次最多选择 ${MAX_BATCH_ITEMS} 项，已选择当前显示的前 ${MAX_BATCH_ITEMS} 个可删除项目。`); }
+      } else if (input.checked && allowed.some(item => item.id === input.dataset.fileSelect)) {
+        if (this.selected.size < MAX_BATCH_ITEMS) this.selected.add(input.dataset.fileSelect!);
+        else this.notify(`一次最多选择 ${MAX_BATCH_ITEMS} 项。`);
+      } else this.selected.delete(input.dataset.fileSelect!);
+      this.renderSelection(); return;
+    }
     if (!input.matches('[data-office-import]')) return;
     const file = input.files?.[0]; input.value = '';
+    if (this.batchBusy) { this.notify('正在批量移到回收站，请稍候再导入文件。'); return; }
     if (file) void this.importOfficeFile(file).catch((error: unknown) => this.handleError(error));
   };
 
   private onClick = (event: MouseEvent) => {
     const target = event.target as HTMLElement;
+    if (this.batchBusy) { event.preventDefault(); this.notify('正在批量移到回收站，请稍候。'); return; }
     const link = target.closest<HTMLAnchorElement>('a[data-nav]');
     if (link && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) {
       event.preventDefault(); void this.navigate(parseRoute(link.href)); return;
@@ -167,11 +189,13 @@ export class Workbench {
 
   async navigate(route: Route) {
     if (this.importing) { this.notify('正在导入文件，请稍候。'); return; }
+    if (this.batchBusy) { this.notify('正在批量移到回收站，请稍候。'); return; }
     if (this.editor && !this.editor.canLeave()) return;
     history.pushState(null, '', routeHref(route)); await this.openRoute(route);
   }
 
   private async openRoute(route: Route) {
+    this.selected.clear(); this.batchFeedback = null;
     this.refreshController?.abort(); this.refreshController = undefined;
     this.trashBrowser?.dispose(); this.trashBrowser = null;
     const generation = ++this.routeVersion;
@@ -213,7 +237,7 @@ export class Workbench {
     const crumbs = this.page.breadcrumbs.map((crumb) => `<span class="crumb-separator">/</span><a href="${routeHref({ space: this.route.space, folder: crumb.id })}" data-nav>${html(crumb.name)}</a>`).join('');
     this.part('breadcrumbs').innerHTML = `<a href="${routeHref(this.route.view === 'shared' ? { view: 'shared' } : { space: this.route.space })}" data-nav>${html(title)}</a>${crumbs}`;
     this.part('content').innerHTML = `<section class="file-browser"><div class="page-heading"><div><h1>${html(this.page.breadcrumbs.at(-1)?.name ?? title)}</h1><p class="ws-muted">${this.route.view === 'shared' ? '与你共享的文件和文件夹' : '管理文件，与同事共同编辑'}</p></div><div class="heading-actions">${space?.type === 'team' ? '<button class="ws-button" data-action="team-members">团队成员</button>' : ''}<button class="ws-icon-button" data-action="refresh" aria-label="刷新文件列表" title="刷新">↻</button>${this.page.canCreate ? `<button class="ws-button" data-action="import-office" aria-label="导入 Office 文件">导入文件</button><input data-office-import type="file" accept=".xlsx,.docx,.pptx" hidden><details class="new-menu"><summary class="ws-button primary">＋ 新建</summary><div>${(Object.keys(OFFICE_FORMATS) as OfficeKind[]).map(kind => `<button data-action="create-${kind}" aria-label="新建${OFFICE_FORMATS[kind].label}">${OFFICE_FORMATS[kind].label}</button>`).join('')}<button data-action="create-folder" aria-label="新建文件夹">文件夹</button></div></details>` : ''}</div></div>
-      <div class="file-card"><div class="file-card-toolbar"><label class="file-search"><span>⌕</span><input class="ws-input" data-file-search placeholder="搜索当前文件夹" aria-label="搜索文件"></label><span class="ws-muted" data-part="file-count"></span></div><div class="file-table-heading"><span>名称</span><span>访问权限</span><span>修改时间</span><span class="visually-hidden">操作</span></div><div data-part="rows" class="file-table" role="list"></div></div></section>`;
+      <div class="file-card file-selection-table"><div class="file-card-toolbar"><label class="file-search"><span>⌕</span><input class="ws-input" data-file-search placeholder="搜索当前文件夹" aria-label="搜索文件"></label><span class="ws-muted" data-part="file-count"></span></div><div class="file-batch-actions" data-part="batch-actions" hidden><span data-part="selected-count" role="status"></span><button class="ws-button" data-action="clear-selection">取消选择</button><button class="ws-button danger-text" data-action="batch-trash">批量移到回收站</button></div><div class="file-batch-result" data-part="batch-result" role="status" hidden></div><div class="file-table-heading"><label class="file-selection"><input type="checkbox" data-file-select-all aria-label="全选当前显示的可删除项目"></label><span>名称</span><span>访问权限</span><span>修改时间</span><span class="visually-hidden">操作</span></div><div data-part="rows" class="file-table" role="list"></div></div></section>`;
     this.part('content').querySelector<HTMLInputElement>('[data-file-search]')!.value = this.search;
     this.renderRows();
   }
@@ -224,9 +248,9 @@ export class Workbench {
   }
 
   /** Revalidate metadata without navigating or discarding a mounted editor or local draft. */
-  private async revalidate() {
+  private async revalidate(afterBatch = false) {
     if (this.disposed || !this.session.authenticated || document.visibilityState === 'hidden' || this.refreshController
-      || this.importing || !this.root.querySelector('.workspace-app') || this.root.querySelector('.content-loading')) return;
+      || this.importing || this.batchBusy && !afterBatch || !this.root.querySelector('.workspace-app') || this.root.querySelector('.content-loading')) return;
     const controller = new AbortController(); this.refreshController = controller;
     const generation = this.routeVersion, route = { ...this.route }, editor = this.editor;
     const current = () => !this.disposed && !controller.signal.aborted && generation === this.routeVersion && editor === this.editor;
@@ -296,6 +320,7 @@ export class Workbench {
             : '当前目录已被删除或权限已变化，请返回文件列表。';
         editor?.blockAccess?.(message);
         if (!route.document) {
+          this.selected.clear();
           this.page = { items: [], breadcrumbs: [], canCreate: false }; this.listingUnavailable = true;
           if (route.view === 'trash' && this.trashBrowser) this.trashBrowser.invalidate(message);
           else this.part('content').innerHTML = `<div class="empty-state"><h2>当前目录不可访问</h2><p>${html(message)}</p><a class="ws-button" href="/" data-nav>返回我的文件</a></div>`;
@@ -308,12 +333,81 @@ export class Workbench {
 
   private renderRows() {
     const target = this.root.querySelector<HTMLElement>('[data-part="rows"]'); if (!target) return;
-    const items = this.page.items.filter((item) => item.name.toLocaleLowerCase().includes(this.search.trim().toLocaleLowerCase()));
+    const items = this.visibleItems();
+    const allowed = new Set(items.filter(item => item.canDelete).map(item => item.id));
+    for (const id of this.selected) if (!allowed.has(id)) this.selected.delete(id);
     this.part('file-count').textContent = `${items.length} 个项目`;
     target.innerHTML = items.length ? items.map((item) => {
       const link = item.kind === 'folder' ? routeHref({ space: item.spaceId, folder: item.id }) : routeHref({ document: item.documentId });
-      return `<div class="file-row" role="listitem"><a class="file-name" href="${link}" data-nav><span class="file-icon ${item.kind}">${symbols[item.kind]}</span><span>${html(item.name)}</span></a><span class="access-column"><span class="role-badge ${item.role === 'viewer' ? '' : 'editable'}">${roleLabel(item.role)}</span></span><span class="date-column">${html(date(item.updatedAt))}</span><details class="row-actions"><summary class="ws-icon-button" aria-label="${html(item.name)}的操作">⋯</summary><div><button aria-label="分享" data-action="share-node" data-node="${html(item.id)}">分享</button>${item.canRename ? `<button aria-label="重命名" data-action="rename-node" data-node="${html(item.id)}">重命名</button>` : ''}${item.canDelete ? `<button class="danger-text" aria-label="移到回收站" data-action="delete-node" data-node="${html(item.id)}">移到回收站</button>` : ''}</div></details></div>`;
+      return `<div class="file-row" role="listitem"><label class="file-selection"><input type="checkbox" data-file-select="${html(item.id)}" aria-label="选择${html(item.name)}" ${item.canDelete ? '' : 'disabled title="没有移到回收站的权限"'}></label><a class="file-name" href="${link}" data-nav><span class="file-icon ${item.kind}">${symbols[item.kind]}</span><span>${html(item.name)}</span></a><span class="access-column"><span class="role-badge ${item.role === 'viewer' ? '' : 'editable'}">${roleLabel(item.role)}</span></span><span class="date-column">${html(date(item.updatedAt))}</span><details class="row-actions"><summary class="ws-icon-button" aria-label="${html(item.name)}的操作">⋯</summary><div><button aria-label="分享" data-action="share-node" data-node="${html(item.id)}">分享</button>${item.canRename ? `<button aria-label="重命名" data-action="rename-node" data-node="${html(item.id)}">重命名</button>` : ''}${item.canDelete ? `<button class="danger-text" aria-label="移到回收站" data-action="delete-node" data-node="${html(item.id)}">移到回收站</button>` : ''}</div></details></div>`;
     }).join('') : `<div class="empty-state"><span class="empty-icon">▱</span><h2>${this.search ? '没有找到匹配文件' : '这里还没有文件'}</h2><p>${this.search ? '换一个名称试试。' : this.page.canCreate ? '从右上角新建表格、文档、演示，或导入已有文件。' : '获得文件授权后，即可在这里打开。'}</p></div>`;
+    this.renderSelection(); this.renderBatchFeedback();
+  }
+
+  private visibleItems() { return this.page.items.filter(item => item.name.toLocaleLowerCase().includes(this.search.trim().toLocaleLowerCase())); }
+
+  private renderSelection() {
+    const allowed = this.visibleItems().filter(item => item.canDelete), allowedIds = new Set(allowed.map(item => item.id));
+    this.root.querySelectorAll<HTMLInputElement>('[data-file-select]').forEach(input => {
+      input.checked = this.selected.has(input.dataset.fileSelect!);
+      input.disabled = this.batchBusy || !allowedIds.has(input.dataset.fileSelect!);
+      input.closest('.file-row')?.toggleAttribute('data-file-selected', input.checked);
+    });
+    const all = this.root.querySelector<HTMLInputElement>('[data-file-select-all]');
+    if (all) { all.checked = !!allowed.length && this.selected.size === allowed.length;
+      all.indeterminate = !!this.selected.size && !all.checked; all.disabled = this.batchBusy || !allowed.length; }
+    const actions = this.root.querySelector<HTMLElement>('[data-part="batch-actions"]');
+    if (actions) { actions.hidden = !this.selected.size; this.part('selected-count').textContent = `已选择 ${this.selected.size} 项`; }
+    const app = this.root.querySelector('.workspace-app'); app?.toggleAttribute('data-batch-busy', this.batchBusy);
+    this.root.querySelectorAll<HTMLButtonElement>('.file-browser button,[data-action="create-team"],[data-action="logout"]').forEach(button => { button.disabled = this.batchBusy; });
+    const search = this.root.querySelector<HTMLInputElement>('[data-file-search]'); if (search) search.disabled = this.batchBusy;
+  }
+
+  private renderBatchFeedback() {
+    const target = this.root.querySelector<HTMLElement>('[data-part="batch-result"]'); if (!target) return;
+    target.hidden = !this.batchFeedback;
+    target.innerHTML = this.batchFeedback ? `<p>${html(this.batchFeedback.summary)}</p>${this.batchFeedback.failures.length
+      ? `<ul>${this.batchFeedback.failures.map(failure => `<li>${html(failure.name)}：${html(failure.reason)}</li>`).join('')}</ul>` : ''}` : '';
+  }
+
+  private async batchTrash() {
+    if (this.batchBusy || this.importing || this.disposed || this.route.document || this.route.view === 'trash' || this.listingUnavailable) return;
+    if (this.openingCreate !== null || document.querySelector('dialog[open]')) { this.notify('请先完成或关闭当前弹窗。'); return; }
+    this.renderRows();
+    const nodes = [...this.selected].map(id => this.visibleItems().find(item => item.id === id && item.canDelete)!).filter(Boolean);
+    if (!nodes.length) return;
+    if (!window.confirm(`将选中的 ${nodes.length} 个文档或文件夹移到回收站？所选文件夹中的子项目也会一起移入，可在回收站恢复。`)) return;
+    const generation = this.routeVersion, controller = new AbortController();
+    const current = () => !this.disposed && generation === this.routeVersion && this.batchController === controller;
+    this.batchController = controller; this.batchBusy = true; this.batchFeedback = null;
+    this.refreshController?.abort(); this.refreshController = undefined; this.renderSelection(); this.renderBatchFeedback();
+    try {
+      try {
+        const ids = nodes.map(node => node.id);
+        const result = parseBatchResult(await this.request<unknown>('/api/nodes/batch-trash', {
+          method: 'POST', ...jsonBody({ nodeIds: ids }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
+        }), ids);
+        if (!current()) return;
+        const done = new Set(result.results.filter(item => item.status !== 'failed').map(item => item.id));
+        for (const id of done) this.selected.delete(id);
+        this.page = { ...this.page, items: this.page.items.filter(item => !done.has(item.id)) };
+        const reason = (code?: string) => code === 'FORBIDDEN' ? '没有移到回收站的权限，或权限已变化。'
+          : code === 'NOT_FOUND' ? '项目已不存在或不再可访问。'
+            : ['DEPENDENCY_BLOCKED', 'NESTED_TRASH_BATCH', 'ACTIVE_WORKTREE_RESOURCE_REFERENCE', 'ACTIVE_UPLOAD_REFERENCE'].includes(code ?? '') ? '存在关联记录或引用，暂时无法处理。'
+              : code === 'CONFLICT' ? '项目状态已变化，请刷新后重试。' : '未能移到回收站，请确认最新状态后重试。';
+        this.batchFeedback = { summary: `已移入回收站 ${result.deleted} 项，已由所选文件夹包含 ${result.covered} 项，失败 ${result.failed} 项。`,
+          failures: result.results.filter(item => item.status === 'failed').map(item => ({ name: nodes.find(node => node.id === item.id)!.name, reason: reason(item.code) })) };
+      } catch (error) {
+        if (!current()) return;
+        if (error instanceof WorkspaceError && error.status === 401) { this.handleError(error); return; }
+        this.batchFeedback = { summary: '批量移动结果尚未确认，正在刷新实际状态。仍存在且有权限的所选项将保留，请确认后重试。', failures: [] };
+      }
+      if (!current()) return;
+      this.renderBrowser(this.route.view === 'shared' ? '共享给我' : this.spaceName(this.route.space));
+      await this.revalidate(true);
+    } finally {
+      if (this.batchController === controller) { this.batchBusy = false; this.batchController = undefined; if (!this.disposed) this.renderSelection(); }
+    }
   }
 
   private async openDocument(id: string, generation: number) {
@@ -344,7 +438,7 @@ export class Workbench {
   }
 
   private async importOfficeFile(file: File) {
-    if (this.importing) return;
+    if (this.importing || this.batchBusy) return;
     if (!this.page.canCreate || !this.route.space || this.route.document || this.route.view) throw new Error('当前目录没有新建文件的权限。');
     const kind = officeKindFromFilename(file.name);
     if (!kind) throw new Error('请选择 XLSX、DOCX 或 PPTX 文件。');
@@ -390,6 +484,9 @@ export class Workbench {
     this.root.querySelectorAll<HTMLDetailsElement>('details[open]').forEach((item) => { item.open = false; });
     if (action === 'toggle-sidebar') { this.part('sidebar').classList.toggle('mobile-open'); return; }
     if (this.importing) { this.notify('正在导入文件，请稍候。'); return; }
+    if (this.batchBusy) { this.notify('正在批量移到回收站，请稍候。'); return; }
+    if (action === 'clear-selection') { this.selected.clear(); this.renderSelection(); return; }
+    if (action === 'batch-trash') { await this.batchTrash(); return; }
     if (action === 'import-office') { this.root.querySelector<HTMLInputElement>('[data-office-import]')?.click(); return; }
     if (action === 'refresh') { if (!this.editor || this.editor.canLeave()) await this.openRoute(this.route); return; }
     if (action === 'account') { this.dialogs.account(this.session, (session) => { this.session = session; }); return; }
@@ -457,6 +554,7 @@ export class Workbench {
   private notify(message: string) { const toast = this.root.querySelector<HTMLElement>('[data-part="toast"]'); if (toast) { toast.textContent = message; toast.hidden = false; } }
 
   dispose() {
+    this.selected.clear(); this.batchController?.abort(); this.batchController = undefined; this.batchBusy = false;
     this.disposed = true; clearInterval(this.refreshTimer); this.refreshController?.abort(); this.refreshController = undefined;
     document.removeEventListener('visibilitychange', this.visibility);
     this.routeVersion++; this.editor?.dispose(); this.editor = null;

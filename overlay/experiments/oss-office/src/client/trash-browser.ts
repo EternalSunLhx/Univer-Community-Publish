@@ -1,12 +1,24 @@
 import { escapeHtml as html, jsonBody, requestJson, WorkspaceError } from './workspace-api.js';
+import { MAX_BATCH_ITEMS, parseBatchResult } from '../shared/batch-operation.js';
 
 export interface TrashItem {
   id: string; root: { name: string }; trashedAt: string; nodeCount: number;
   capabilities: { restore: boolean; removePermanently?: boolean };
+  removeBlockedBy?: { code: string; trashBatchId?: string } | null;
 }
 interface TrashPage { items: TrashItem[]; nextCursor?: string | null }
 interface TrashPolicy { retentionDays: number; canManage: boolean; defaultRetentionDays: number }
 interface Options { fetcher: typeof fetch; owner: boolean; notify(message: string): void; confirm?(message: string): boolean }
+interface BatchReport { deleted: number; covered: number; failed: number; failures: { id: string; name: string; message: string }[] }
+const batchFailureMessages: Readonly<Record<string, string>> = {
+  NOT_FOUND: '记录已不存在或当前无权访问，请刷新确认。',
+  NESTED_TRASH_BATCH: '文件夹内还有独立的回收记录，请先选择或处理这些子项。',
+  ACTIVE_WORKTREE_RESOURCE_REFERENCE: '记录仍受关联引用保护，请处理相关操作后重试。',
+  ACTIVE_UPLOAD_REFERENCE: '目录中仍有未完成的上传，请等待上传结束后重试。',
+  DELETE_FAILED: '删除未完成，请刷新并稍后重试。',
+};
+const batchFailureMessage = (code?: string) => code && Object.hasOwn(batchFailureMessages, code)
+  ? batchFailureMessages[code] : '删除未完成，请刷新并稍后重试。';
 const validDays = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 3650;
 const validPolicy = (value: TrashPolicy) => value && validDays(value.retentionDays) && typeof value.canManage === 'boolean'
   && Number.isInteger(value.defaultRetentionDays) && value.defaultRetentionDays > 0 && value.defaultRetentionDays <= 3650;
@@ -20,6 +32,8 @@ export class TrashBrowser {
   private draft = { enabled: false, days: '30' };
   private policyMessage = '';
   private items: TrashItem[] = [];
+  private readonly selected = new Set<string>();
+  private batchReport?: BatchReport;
   private unavailable = false;
   private nextCursor: string | null = null;
   private pagesLoaded = 1;
@@ -36,6 +50,24 @@ export class TrashBrowser {
   };
   private readonly change = (event: Event) => {
     const input = event.target as HTMLInputElement;
+    if (input.matches('[data-trash-select],[data-trash-select-loaded]')) {
+      if (event.type !== 'change') return;
+      if (!this.canManage || this.busy) { this.updateSelectionControls(); return; }
+      if (input.matches('[data-trash-select-loaded]')) {
+        if (!input.checked) this.selected.clear();
+        else for (const item of this.items) {
+          if (this.selected.size >= MAX_BATCH_ITEMS) break;
+          if (this.canSelect(item)) this.selected.add(item.id);
+        }
+      } else {
+        const item = this.items.find(value => value.id === input.dataset.batch);
+        if (!item || !this.canSelect(item)) { this.updateSelectionControls(); return; }
+        if (!input.checked) this.selected.delete(item.id);
+        else if (this.selected.size < MAX_BATCH_ITEMS) this.selected.add(item.id);
+        else this.error(new Error(`每次最多选择 ${MAX_BATCH_ITEMS} 条回收记录。请先取消部分选择或分批删除。`));
+      }
+      this.updateSelectionControls(); return;
+    }
     if (!input.matches('[data-retention-enabled],[data-retention-days]')) return;
     this.policyDirty = true;
     this.draft = { enabled: this.part<HTMLInputElement>('enabled').checked, days: this.part<HTMLInputElement>('days').value };
@@ -52,12 +84,16 @@ export class TrashBrowser {
     this.owner = options.owner;
     root.innerHTML = `<section class="file-browser" data-trash-view><div class="page-heading"><div><h1>回收站</h1><p class="ws-muted">${html(spaceName)}：恢复文件后将回到原来的位置。</p></div><div class="heading-actions"><button class="ws-icon-button" data-trash-action="refresh" aria-label="刷新回收站">↻</button><span data-trash-part="management"></span></div></div>
       <p class="ws-error" role="alert" data-trash-part="error" hidden></p><div data-trash-part="policy"></div>
+      <div class="trash-selection" data-trash-part="selection"></div><div class="trash-batch-results" data-trash-part="batch-results" role="status" hidden></div>
       <div class="file-card" data-trash-part="rows"><div class="content-loading">正在读取回收站…</div></div><div class="trash-pagination" data-trash-part="pagination"></div></section>`;
     root.addEventListener('click', this.click); root.addEventListener('change', this.change);
     root.addEventListener('input', this.change); root.addEventListener('submit', this.submit);
   }
   private part<T extends HTMLElement = HTMLElement>(name: string) { return this.root.querySelector<T>(`[data-trash-part="${name}"]`)!; }
   private get canManage() { return this.owner && this.policy?.canManage === true; }
+  private canSelect(item: TrashItem) {
+    return this.canManage && (item.removeBlockedBy ? item.removeBlockedBy.code === 'NESTED_TRASH_BATCH' : item.capabilities.removePermanently === true);
+  }
   private request<T>(path: string, init: RequestInit = {}, signal?: AbortSignal) {
     return requestJson<T>(path, { ...init, signal: AbortSignal.any([this.lifetime.signal, ...(signal ? [signal] : []), AbortSignal.timeout(30_000)]) }, this.options.fetcher);
   }
@@ -70,14 +106,19 @@ export class TrashBrowser {
   private clearError() { this.part('error').hidden = true; }
   setOwner(owner: boolean) {
     if (this.disposed || owner === this.owner) return;
-    this.owner = owner; this.renderPolicy(); this.renderRows();
+    this.owner = owner;
+    if (!owner) {
+      this.selected.clear(); this.batchReport = undefined;
+      this.generation++; this.refreshController?.abort(); this.refreshController = undefined; this.loading = false;
+    }
+    this.renderPolicy(); this.renderRows();
   }
   invalidate(message: string) {
     if (this.disposed) return;
     // A parallel access check can fail before this view's older list request completes.
     this.generation++; this.refreshController?.abort(); this.refreshController = undefined; this.loading = false;
     this.unavailable = true;
-    this.items = []; this.nextCursor = null; this.policy = undefined; this.policyMessage = '当前空间不可访问，请返回文件列表或重试。';
+    this.items = []; this.selected.clear(); this.batchReport = undefined; this.nextCursor = null; this.policy = undefined; this.policyMessage = '当前空间不可访问，请返回文件列表或重试。';
     this.renderPolicy(); this.renderRows(); this.error(new Error(message));
   }
   async start() { await this.refresh(undefined, true); }
@@ -95,6 +136,7 @@ export class TrashBrowser {
       const nextPolicy = policy.status === 'fulfilled' && validPolicy(policy.value) ? policy.value : undefined;
       const changed = JSON.stringify(nextPolicy) !== JSON.stringify(this.policy);
       this.policy = nextPolicy;
+      this.reconcileSelection();
       this.policyMessage = nextPolicy ? '' : '保留设置暂时无法读取，永久删除及清空操作不可用。';
       if (nextPolicy && !this.policyDirty) this.draft = { enabled: nextPolicy.retentionDays > 0, days: String(nextPolicy.retentionDays || nextPolicy.defaultRetentionDays) };
       if (changed || !this.part('policy').textContent) this.renderPolicy();
@@ -141,35 +183,89 @@ export class TrashBrowser {
     if (focusPart === 'enabled' || focusPart === 'days') this.root.querySelector<HTMLInputElement>(`[data-trash-part="${focusPart}"]`)?.focus({ preventScroll: true });
   }
   private renderRows() {
+    const focused = document.activeElement as HTMLInputElement | null;
+    const selectedFocus = focused && this.root.contains(focused) && focused.matches('[data-trash-select]') ? focused.dataset.batch : undefined;
+    const loadedFocus = focused && this.root.contains(focused) && focused.matches('[data-trash-select-loaded]');
     this.part('rows').innerHTML = this.items.length ? this.items.map(item => {
       const time = new Date(item.trashedAt); const label = Number.isNaN(time.valueOf()) ? '—' : time.toLocaleString('zh-CN');
-      return `<div class="trash-row"><span>${html(item.root.name)} <small class="ws-muted">${item.nodeCount} 个项目</small></span><span class="ws-muted">${html(label)}</span><div class="trash-actions"><button class="ws-button" data-trash-action="restore" data-action="restore-trash" data-batch="${html(item.id)}" ${item.capabilities.restore ? '' : 'disabled'}>恢复</button>${this.canManage ? `<button class="ws-button danger-text" data-trash-action="delete" data-batch="${html(item.id)}" ${item.capabilities.removePermanently ? '' : 'disabled title="存在关联记录或引用，暂不能永久删除"'}>永久删除</button>` : ''}</div></div>`;
+      const name = `<span>${html(item.root.name)} <small class="ws-muted">${item.nodeCount} 个项目</small></span>`;
+      return `<div class="trash-row">${this.canManage ? `<label class="trash-row-name"><input type="checkbox" data-trash-select data-batch="${html(item.id)}" aria-label="选择 ${html(item.root.name)}" ${this.selected.has(item.id) ? 'checked' : ''}>${name}</label>` : name}<span class="ws-muted">${html(label)}</span><div class="trash-actions"><button class="ws-button" data-trash-action="restore" data-action="restore-trash" data-batch="${html(item.id)}" ${item.capabilities.restore ? '' : 'disabled'}>恢复</button>${this.canManage ? `<button class="ws-button danger-text" data-trash-action="delete" data-batch="${html(item.id)}" ${item.capabilities.removePermanently ? '' : 'disabled title="存在关联记录或引用，暂不能永久删除"'}>永久删除</button>` : ''}</div></div>`;
     }).join('') : this.unavailable ? '<div class="empty-state"><h2>当前空间不可访问</h2><a class="ws-button" href="/" data-nav>返回我的文件</a></div>' : '<div class="empty-state"><h2>回收站是空的</h2></div>';
     this.part('pagination').innerHTML = this.unavailable ? '' : `<span class="ws-muted">${this.nextCursor ? '已加载' : '共'} ${this.items.length} 条回收记录${this.nextCursor ? '，仍有更多记录' : ''}</span>${this.nextCursor ? '<button class="ws-button" data-trash-action="more">加载更多</button>' : ''}`;
+    this.renderSelection(); this.renderBatchReport(); this.pending();
+    const focus = loadedFocus ? this.root.querySelector<HTMLInputElement>('[data-trash-select-loaded]')
+      : selectedFocus ? [...this.root.querySelectorAll<HTMLInputElement>('[data-trash-select]')].find(input => input.dataset.batch === selectedFocus) : undefined;
+    if (focus && !focus.disabled) focus.focus({ preventScroll: true });
+  }
+  private reconcileSelection() {
+    const allowed = new Set(this.items.filter(item => this.canSelect(item)).map(item => item.id));
+    for (const id of this.selected) if (!allowed.has(id)) this.selected.delete(id);
+    if (!this.canManage) this.batchReport = undefined;
+  }
+  private renderSelection() {
+    const focused = document.activeElement === this.root.querySelector('[data-trash-select-loaded]');
+    this.part('selection').innerHTML = this.canManage ? `<label><input type="checkbox" data-trash-select-loaded> 全选当前已加载的可选回收记录</label>
+      <span aria-live="polite">已选 ${this.selected.size} 条</span><button class="ws-button" data-trash-action="clear-selection">取消选择</button>
+      <button class="ws-button danger-text" data-trash-action="batch-delete">批量永久删除</button>
+      <p class="ws-muted">每次最多 ${MAX_BATCH_ITEMS} 条；只选择当前已加载的记录，未加载的记录不会自动选中。存在独立子项的文件夹可与子项一起选择；其他受保护项不可选。加载更多后可继续选择。</p>` : '';
+    const all = this.root.querySelector<HTMLInputElement>('[data-trash-select-loaded]');
+    if (all) {
+      const selectable = this.items.filter(item => this.canSelect(item));
+      all.checked = selectable.length > 0 && selectable.every(item => this.selected.has(item.id));
+      all.indeterminate = this.selected.size > 0 && !all.checked;
+    }
     this.pending();
+    if (focused && all && !all.disabled) all.focus({ preventScroll: true });
+  }
+  private updateSelectionControls() {
+    this.root.querySelectorAll<HTMLInputElement>('[data-trash-select]').forEach(input => { input.checked = this.selected.has(input.dataset.batch!); });
+    this.renderSelection();
+  }
+  private renderBatchReport() {
+    const report = this.batchReport, panel = this.part('batch-results');
+    panel.hidden = !report || !this.canManage;
+    panel.innerHTML = report && this.canManage ? `<p>已永久删除 ${report.deleted} 条回收记录，${report.covered} 条由所选父项覆盖，${report.failed} 条未完成。</p>${report.failures.length ? `<ul>${report.failures.map(failure => `<li>${html(failure.name)}：${html(failure.message)}</li>`).join('')}</ul><p>未完成且仍可选择的记录会保留选择，可处理原因后重试。</p>` : ''}` : '';
   }
   private pending() {
     if (this.disposed) return;
+    const byId = new Map(this.items.map(item => [item.id, item]));
     this.root.querySelectorAll<HTMLButtonElement>('[data-trash-action]').forEach(button => {
       const action = button.dataset.trashAction;
-      const item = this.items.find(value => value.id === button.dataset.batch);
+      const item = byId.get(button.dataset.batch!);
       button.disabled = this.busy || this.loading && ['more', 'refresh'].includes(action!)
         || action === 'restore' && !item?.capabilities.restore || action === 'delete' && (!this.canManage || !item?.capabilities.removePermanently)
-        || action === 'empty' && !this.canManage;
+        || action === 'empty' && !this.canManage
+        || ['batch-delete', 'clear-selection'].includes(action!) && (!this.canManage || this.selected.size === 0 || this.loading);
     });
+    this.root.querySelectorAll<HTMLInputElement>('[data-trash-select]').forEach(input => {
+      const item = byId.get(input.dataset.batch!);
+      input.disabled = this.busy || !item || !this.canSelect(item)
+        || this.selected.size >= MAX_BATCH_ITEMS && !this.selected.has(item.id);
+      input.title = item?.removeBlockedBy?.code === 'NESTED_TRASH_BATCH' ? '目录内仍有独立回收记录，可同时选择子项；只选择文件夹可能删除失败。'
+        : !item || !this.canSelect(item) ? '存在关联记录或引用，暂不能永久删除'
+        : this.selected.size >= MAX_BATCH_ITEMS && !this.selected.has(item.id) ? `每次最多选择 ${MAX_BATCH_ITEMS} 条` : '';
+    });
+    const all = this.root.querySelector<HTMLInputElement>('[data-trash-select-loaded]');
+    if (all) all.disabled = this.busy || !this.items.some(item => this.canSelect(item));
     this.root.querySelectorAll<HTMLButtonElement>('[data-trash-policy-form] button').forEach(button => { button.disabled = this.busy || !this.canManage; });
     const enabled = this.root.querySelector<HTMLInputElement>('[data-retention-enabled]'); if (enabled) enabled.disabled = this.busy;
     const days = this.root.querySelector<HTMLInputElement>('[data-retention-days]'); if (days) days.disabled = this.busy || !this.draft.enabled;
   }
-  private async mutate(operation: () => Promise<string>) {
+  private async mutate(operation: (current: () => boolean) => Promise<string>, refreshOnFailure = false) {
     if (this.busy || this.disposed) return;
     this.generation++; this.refreshController?.abort(); this.refreshController = undefined; this.loading = false;
+    const generation = this.generation, current = () => !this.disposed && generation === this.generation;
     this.busy = true; this.clearError(); this.pending();
-    let message: string;
-    try { message = await operation(); }
+    let message = '', failure: unknown, failed = false;
+    try { message = await operation(current); }
+    catch (error) { failed = true; failure = error; }
     finally { this.busy = false; if (!this.disposed) this.pending(); }
-    if (this.disposed) return;
-    this.options.notify(message); this.pagesLoaded = 1;
+    if (!current()) return;
+    if (failed) {
+      if (refreshOnFailure) { try { await this.refresh(); } catch { /* Keep the original operation error. */ } }
+      throw failure;
+    }
+    this.options.notify(message);
     try { await this.refresh(); } catch { this.error(new Error('操作已完成，但回收站列表暂未更新，请刷新后查看。')); }
   }
   private async savePolicy() {
@@ -178,10 +274,10 @@ export class TrashBrowser {
     const days = enabled && /^\d+$/u.test(raw) ? Number(raw) : enabled ? NaN : 0;
     if (!validDays(days) || enabled && days === 0) throw new Error('保留天数请输入 1–3650 的整数；关闭自动清理请取消勾选。');
     if (days > 0 && !this.confirm(`保存“${this.spaceName}”的自动清理设置？超过 ${days} 天的现有和以后回收记录，将由后续定时清理或下次启动永久删除，且不可恢复。`)) return;
-    await this.mutate(async () => {
+    await this.mutate(async current => {
       const policy = await this.request<TrashPolicy>(this.path + '-policy', { method: 'PUT', ...jsonBody({ retentionDays: days }) });
       if (!validPolicy(policy)) throw new Error('保留设置响应无效，请刷新后确认是否保存。');
-      if (this.disposed) return '';
+      if (!current()) return '';
       this.policy = policy; this.policyDirty = false; this.draft = { enabled: policy.retentionDays > 0, days: String(policy.retentionDays || policy.defaultRetentionDays) };
       this.renderPolicy();
       return days ? `已保存当前空间的保留设置：${days} 天。清理将在后续定时任务或下次启动执行。` : '当前空间的自动清理已关闭。';
@@ -189,6 +285,29 @@ export class TrashBrowser {
   }
   private async action(action: string, id?: string) {
     if (this.busy) return;
+    if (action === 'clear-selection' && this.canManage) { this.selected.clear(); this.updateSelectionControls(); return; }
+    if (action === 'batch-delete' && this.canManage && !this.loading && this.selected.size > 0) {
+      this.reconcileSelection();
+      const batchIds = [...this.selected]; if (!batchIds.length) { this.renderRows(); return; }
+      const selectedItems = this.items.filter(item => this.selected.has(item.id));
+      const count = selectedItems.reduce((sum, item) => sum + item.nodeCount, 0);
+      if (!this.confirm(`永久删除已选的 ${batchIds.length} 条回收记录（包含 ${count} 个项目）？所选文件夹及其文件、图片和附件将不可恢复；未选中的独立子回收记录可能阻止删除。`)) return;
+      const names = new Map(selectedItems.map(item => [item.id, item.root.name]));
+      this.batchReport = undefined; this.renderBatchReport();
+      await this.mutate(async current => {
+        const response = await this.request<unknown>(`${this.path}/batch-delete`, { method: 'POST', ...jsonBody({ batchIds }) }).catch(error => {
+          if (error instanceof WorkspaceError && [401, 403].includes(error.status)) throw error;
+          throw new Error('批量删除请求未完成，请检查网络并刷新后确认实际状态。');
+        });
+        const result = parseBatchResult(response, batchIds);
+        if (!current() || !this.canManage) return '';
+        for (const item of result.results) if (item.status !== 'failed') this.selected.delete(item.id);
+        this.batchReport = { ...result, failures: result.results.filter(item => item.status === 'failed').map(item => ({ id: item.id,
+          name: names.get(item.id)!, message: batchFailureMessage(item.code) })) };
+        this.renderRows();
+        return `已永久删除 ${result.deleted} 条回收记录，${result.covered} 条由所选父项覆盖；${result.failed ? `仍有 ${result.failed} 条未完成，请查看原因后重试。` : '本次没有失败记录。'}`;
+      }, true); return;
+    }
     if (action === 'refresh') { await this.refresh(); return; }
     if (action === 'more') {
       if (this.loading || !this.nextCursor) return;
@@ -220,6 +339,7 @@ export class TrashBrowser {
   }
   dispose() {
     this.disposed = true; this.generation++; this.lifetime.abort(); this.refreshController?.abort();
+    this.selected.clear(); this.batchReport = undefined;
     this.root.removeEventListener('click', this.click); this.root.removeEventListener('change', this.change);
     this.root.removeEventListener('input', this.change); this.root.removeEventListener('submit', this.submit);
   }

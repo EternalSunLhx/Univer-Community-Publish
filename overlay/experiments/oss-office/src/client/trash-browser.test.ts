@@ -3,12 +3,18 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { TrashBrowser, type TrashItem } from './trash-browser.js';
 import { Workbench } from './workbench.js';
+import { MAX_BATCH_ITEMS } from '../shared/batch-operation.js';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const settle = async () => { await tick(); await tick(); await tick(); };
 const item = (id = 'record', removable = true): TrashItem => ({ id, root: { name: `文件 <${id}>` }, nodeCount: 2,
   trashedAt: '2026-11-28T00:00:00Z', capabilities: { restore: true, removePermanently: removable } });
+const batchResult = (ids: string[], outcomes: Record<string, 'deleted' | 'covered' | 'failed'> = {}) => {
+  const results = ids.map(id => ({ id, status: outcomes[id] ?? 'deleted' }));
+  return { results, deleted: results.filter(result => result.status === 'deleted').length,
+    covered: results.filter(result => result.status === 'covered').length, failed: results.filter(result => result.status === 'failed').length };
+};
 interface Call { path: string; method: string; body?: unknown }
 interface Policy { retentionDays: number; canManage: boolean; defaultRetentionDays: number }
 
@@ -38,6 +44,10 @@ async function fixture(t: test.TestContext, options: { owner?: boolean; items?: 
       if (call.method === 'PUT') policy.retentionDays = (call.body as { retentionDays: number }).retentionDays;
       return json({ ...policy });
     }
+    if (url.pathname.endsWith('/trash/batch-delete')) {
+      const ids = (call.body as { batchIds: string[] }).batchIds;
+      records = records.filter(record => !ids.includes(record.id)); return json(batchResult(ids));
+    }
     if (call.path.startsWith('/api/trash-batches/')) {
       records = records.filter(record => !call.path.includes(`/${encodeURIComponent(record.id)}`)); return new Response(null, { status: 204 });
     }
@@ -54,10 +64,15 @@ async function fixture(t: test.TestContext, options: { owner?: boolean; items?: 
   cleanup(() => view.dispose()); await view.start();
   const button = (action: string) => root.querySelector<HTMLButtonElement>(`[data-trash-action="${action}"]`)!;
   const input = (part: string) => root.querySelector<HTMLInputElement>(`[data-trash-part="${part}"]`)!;
+  const checkbox = (id: string) => [...root.querySelectorAll<HTMLInputElement>('[data-trash-select]')].find(input => input.dataset.batch === id)!;
+  const choose = (id: string, checked = true) => { const field = checkbox(id); field.checked = checked; field.dispatchEvent(new Event('change', { bubbles: true })); };
+  const selectLoaded = (checked = true) => { const field = root.querySelector<HTMLInputElement>('[data-trash-select-loaded]')!;
+    field.checked = checked; field.dispatchEvent(new Event('change', { bubbles: true })); };
+  const selectedIds = () => [...root.querySelectorAll<HTMLInputElement>('[data-trash-select]:checked')].map(input => input.dataset.batch!);
   const submit = () => root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   const enable = (days = '30') => { input('enabled').checked = true; input('enabled').dispatchEvent(new Event('change', { bubbles: true }));
     input('days').value = days; input('days').dispatchEvent(new Event('input', { bubbles: true })); };
-  return { root, dom, view, calls, notices, confirmations, button, input, submit, enable,
+  return { root, dom, view, calls, notices, confirmations, button, input, checkbox, choose, selectLoaded, selectedIds, submit, enable,
     accept: (value: boolean) => { accepted = value; }, policy, setItems: (value: TrashItem[]) => { records = value; } };
 }
 
@@ -74,6 +89,8 @@ for (const options of [{ owner: false, canManage: true }, { owner: true, canMana
     const f = await fixture(t, options);
     assert.equal(f.root.querySelector('[data-trash-action="delete"]'), null); assert.equal(f.root.querySelector('[data-trash-action="empty"]'), null);
     assert.equal(f.root.querySelector('form'), null); assert.equal(f.button('restore').disabled, false);
+    assert.equal(f.root.querySelector('[data-trash-select]'), null); assert.equal(f.root.querySelector('[data-trash-select-loaded]'), null);
+    assert.equal(f.root.querySelector('[data-trash-action="batch-delete"]'), null);
     f.button('restore').click(); await settle();
     assert.equal(f.calls.filter(call => call.method === 'POST').length, 1);
     assert.equal(f.calls.filter(call => call.method === 'DELETE' || call.method === 'PUT').length, 0);
@@ -167,6 +184,235 @@ test('a completed policy request cannot alter a different view after disposal', 
   f.enable('30'); f.submit(); await settle(); f.view.dispose(); f.root.innerHTML = '<p>另一个空间</p>';
   release(json({ retentionDays: 30, canManage: true, defaultRetentionDays: 30 })); await settle();
   assert.equal(f.root.textContent, '另一个空间'); assert.equal(f.notices.length, 0);
+});
+
+test('selection excludes protected batches, spans loaded pages, and never implicitly selects unloaded batches', async t => {
+  const f = await fixture(t, { items: Array.from({ length: 105 }, (_, index) => item(String(index), index !== 0)) });
+  assert.equal(f.checkbox('0').disabled, true); assert.equal(f.button('batch-delete').disabled, true);
+  assert.match(f.root.textContent!, /最多 500 条.*未加载的记录不会自动选中/u);
+  f.selectLoaded(); assert.equal(f.selectedIds().length, 99); assert.equal(f.selectedIds().includes('0'), false);
+  assert.equal(f.root.querySelector<HTMLInputElement>('[data-trash-select-loaded]')!.checked, true);
+  f.button('more').click(); await settle(); assert.equal(f.selectedIds().length, 99);
+  assert.equal(f.checkbox('104').checked, false);
+  assert.equal(f.root.querySelector<HTMLInputElement>('[data-trash-select-loaded]')!.indeterminate, true);
+  f.choose('104'); assert.equal(f.selectedIds().length, 100);
+  f.selectLoaded(); assert.equal(f.selectedIds().length, 104);
+  f.button('clear-selection').click(); assert.deepEqual(f.selectedIds(), []);
+  assert.equal(f.button('batch-delete').disabled, true); assert.equal(f.button('empty').disabled, false);
+  assert.equal(f.calls.some(call => call.method !== 'GET'), false);
+});
+
+test('selection changes preserve keyboard focus and expose partial selection on the master checkbox', async t => {
+  const f = await fixture(t, { items: [item('one'), item('two')] });
+  const rowCheckbox = f.checkbox('one'); rowCheckbox.focus(); f.choose('one');
+  assert.equal(f.checkbox('one'), rowCheckbox); assert.equal(document.activeElement, rowCheckbox);
+  assert.match(f.checkbox('one').getAttribute('aria-label')!, /文件 <one>/u);
+  let master = f.root.querySelector<HTMLInputElement>('[data-trash-select-loaded]')!;
+  assert.equal(master.indeterminate, true); master.focus(); f.selectLoaded();
+  master = f.root.querySelector<HTMLInputElement>('[data-trash-select-loaded]')!;
+  assert.equal(document.activeElement, master); assert.equal(master.checked, true); assert.equal(master.indeterminate, false);
+  f.selectLoaded(false); assert.deepEqual(f.selectedIds(), []);
+  assert.equal(document.activeElement, f.root.querySelector('[data-trash-select-loaded]'));
+  f.checkbox('two').focus(); await f.view.refresh(); assert.equal(document.activeElement, f.checkbox('two'));
+});
+
+test('nested parent batches remain selectable with their child, while hard references stay protected and single deletion stays disabled', async t => {
+  const parent: TrashItem = { ...item('parent', false), removeBlockedBy: { code: 'NESTED_TRASH_BATCH', trashBatchId: 'child' } };
+  const child: TrashItem = { ...item('child'), removeBlockedBy: null };
+  const protectedItem: TrashItem = { ...item('protected', false), removeBlockedBy: { code: 'ACTIVE_WORKTREE_RESOURCE_REFERENCE' } };
+  const inconsistent: TrashItem = { ...item('hard-reference'), removeBlockedBy: { code: 'ACTIVE_WORKTREE_RESOURCE_REFERENCE' } };
+  const f = await fixture(t, { items: [parent, child, protectedItem, inconsistent], handler: call => {
+    if (!call.path.endsWith('/batch-delete')) return;
+    const ids = (call.body as { batchIds: string[] }).batchIds;
+    f.setItems([protectedItem, inconsistent]); return json(batchResult(ids));
+  } });
+  assert.equal(f.checkbox('parent').disabled, false); assert.equal(f.checkbox('protected').disabled, true);
+  assert.equal(f.checkbox('hard-reference').disabled, true); assert.equal(f.button('delete').disabled, true);
+  assert.match(f.checkbox('parent').title, /同时选择子项/u);
+  f.selectLoaded(); assert.deepEqual(f.selectedIds(), ['parent', 'child']);
+  f.button('batch-delete').click(); await settle();
+  assert.deepEqual((f.calls.find(call => call.path.endsWith('/batch-delete'))!.body as { batchIds: string[] }).batchIds, ['parent', 'child']);
+  assert.deepEqual(f.selectedIds(), []); assert.match(f.notices[0], /已永久删除 2 条/u);
+  assert.equal(f.root.querySelectorAll('.trash-row').length, 2);
+});
+
+test('selecting only a nested parent reports its blocker and retains it for retry with the child', async t => {
+  const parent: TrashItem = { ...item('parent', false), removeBlockedBy: { code: 'NESTED_TRASH_BATCH', trashBatchId: 'child' } };
+  const f = await fixture(t, { items: [parent, item('child')], handler: call => {
+    if (!call.path.endsWith('/batch-delete')) return;
+    return json({ results: [{ id: 'parent', status: 'failed', code: 'NESTED_TRASH_BATCH' }], deleted: 0, covered: 0, failed: 1 });
+  } });
+  f.choose('parent'); f.button('batch-delete').click(); await settle();
+  assert.deepEqual(f.selectedIds(), ['parent']); assert.equal(f.checkbox('parent').disabled, false);
+  assert.equal(f.button('delete').disabled, true); assert.equal(f.button('batch-delete').disabled, false);
+  assert.match(f.root.querySelector('[data-trash-part="batch-results"]')!.textContent!, /文件 <parent>.*独立的回收记录/u);
+  assert.match(f.notices[0], /仍有 1 条未完成/u); f.choose('child'); assert.deepEqual(f.selectedIds(), ['parent', 'child']);
+});
+
+test('selecting all respects the 500-record limit across pages, and the batch request includes only that selection', async t => {
+  const f = await fixture(t, { items: Array.from({ length: MAX_BATCH_ITEMS + 5 }, (_, index) => item(String(index))) });
+  for (let page = 0; page < 5; page++) { f.button('more').click(); await settle(); }
+  assert.equal(f.root.querySelectorAll('[data-trash-select]').length, 505);
+  f.selectLoaded(); assert.equal(f.selectedIds().length, 500); assert.equal(f.checkbox('504').disabled, true);
+  f.choose('504'); assert.equal(f.selectedIds().length, 500); assert.equal(f.checkbox('504').checked, false);
+  assert.match(f.root.querySelector('[role="alert"]')!.textContent!, /最多选择 500/u);
+  f.choose('0', false); assert.equal(f.checkbox('504').disabled, false); f.choose('504');
+  f.button('batch-delete').click(); await settle();
+  const post = f.calls.find(call => call.path.endsWith('/trash/batch-delete'))!;
+  const ids = (post.body as { batchIds: string[] }).batchIds;
+  assert.equal(ids.length, 500); assert.equal(new Set(ids).size, 500); assert.equal(ids.includes('0'), false); assert.equal(ids.includes('504'), true);
+  assert.equal(post.method, 'POST'); assert.equal(f.selectedIds().length, 0);
+  assert.equal(f.root.querySelectorAll('.trash-row').length, 5);
+});
+
+test('batch deletion cancellation preserves selection and needs an explicit irreversible folder and attachment confirmation', async t => {
+  const f = await fixture(t, { items: [item('one'), { ...item('two'), nodeCount: 7 }, item('unselected')] });
+  f.choose('one'); f.choose('one'); f.choose('two'); f.accept(false); f.button('batch-delete').click(); await settle();
+  assert.deepEqual(f.selectedIds(), ['one', 'two']); assert.equal(f.calls.some(call => call.method === 'POST'), false);
+  assert.match(f.confirmations.at(-1)!, /已选的 2 条.*包含 9 个项目.*文件夹.*图片和附件.*不可恢复/u);
+  assert.equal(f.button('empty').disabled, false); f.accept(true); f.button('batch-delete').click(); await settle();
+  assert.deepEqual(f.calls.filter(call => call.method === 'POST').map(call => [call.path, call.body]),
+    [['/api/spaces/space%2Fid/trash/batch-delete', { batchIds: ['one', 'two'] }]]);
+  assert.equal(f.calls.some(call => call.method === 'DELETE'), false);
+  assert.match(f.root.querySelector('.trash-row')!.textContent!, /unselected/u); assert.deepEqual(f.selectedIds(), []);
+  assert.match(f.notices.at(-1)!, /2 条.*本次没有失败记录/u); assert.doesNotMatch(f.notices.at(-1)!, /已清空/u);
+});
+
+test('refresh retains authorized selections, drops vanished or protected entries, and leaves unsaved policy inputs alone', async t => {
+  const f = await fixture(t, { items: [item('one'), item('two'), item('three')] });
+  f.selectLoaded(); f.enable('91'); f.input('days').focus();
+  f.setItems([item('three'), item('one', false), item('new')]); await f.view.refresh();
+  assert.deepEqual(f.selectedIds(), ['three']); assert.equal(f.checkbox('one').disabled, true); assert.equal(f.checkbox('new').checked, false);
+  assert.equal(f.input('days').value, '91'); assert.equal(document.activeElement, f.input('days'));
+  f.policy.canManage = false; await f.view.refresh();
+  assert.equal(f.root.querySelector('[data-trash-select]'), null); assert.equal(f.root.querySelector('[data-trash-action="batch-delete"]'), null);
+  f.policy.canManage = true; await f.view.refresh(); assert.deepEqual(f.selectedIds(), []); assert.equal(f.input('days').value, '91');
+});
+
+test('a selection made during a background read survives its response without enabling mutation before the read completes', async t => {
+  let defer = false, release!: (response: Response) => void;
+  const f = await fixture(t, { items: [item('one'), item('two')], handler: call => defer && call.path.includes('/trash?')
+    ? new Promise<Response>(resolve => { release = resolve; }) : undefined });
+  f.choose('one'); defer = true; const refresh = f.view.refresh(); await settle();
+  f.choose('two'); assert.deepEqual(f.selectedIds(), ['one', 'two']); assert.equal(f.button('batch-delete').disabled, true);
+  release(json({ items: [item('one'), item('two')], nextCursor: null })); await refresh;
+  assert.deepEqual(f.selectedIds(), ['one', 'two']); assert.equal(f.button('batch-delete').disabled, false);
+});
+
+test('partial batch success clears only successful IDs, explains safe failure reasons, and retains second-page failures for retry', async t => {
+  let requests = 0;
+  const f = await fixture(t, { items: Array.from({ length: 102 }, (_, index) => item(String(index))), handler: call => {
+    if (!call.path.endsWith('/trash/batch-delete')) return;
+    const ids = (call.body as { batchIds: string[] }).batchIds; requests++;
+    if (requests > 1) return undefined;
+    f.setItems(Array.from({ length: 102 }, (_, index) => item(String(index))).filter(record => !['0', '1'].includes(record.id)));
+    const result = batchResult(ids, { '0': 'deleted', '1': 'covered', '101': 'failed' });
+    return json({ ...result, results: result.results.map(result => result.id === '101' ? { ...result, code: 'ACTIVE_UPLOAD_REFERENCE', message: '<img src=x onerror=alert(1)> private database failure' } : result) });
+  } });
+  f.button('more').click(); await settle(); f.choose('0'); f.choose('1'); f.choose('101'); f.enable('88');
+  f.button('batch-delete').click(); await settle();
+  assert.deepEqual(f.selectedIds(), ['101']); assert.equal(f.button('batch-delete').disabled, false);
+  const report = f.root.querySelector<HTMLElement>('[data-trash-part="batch-results"]')!;
+  assert.equal(report.hidden, false); assert.match(report.textContent!, /已永久删除 1 条.*1 条由.*1 条未完成/u);
+  assert.match(report.textContent!, /文件 <101>.*未完成的上传/u); assert.doesNotMatch(report.textContent!, /private database|onerror/u); assert.equal(report.querySelector('img'), null);
+  assert.equal(f.input('days').value, '88'); assert.match(f.notices[0], /仍有 1 条未完成/u);
+  f.button('batch-delete').click(); await settle();
+  assert.deepEqual((f.calls.filter(call => call.path.endsWith('/batch-delete'))[1].body as { batchIds: string[] }).batchIds, ['101']);
+  assert.deepEqual(f.selectedIds(), []); assert.match(report.textContent!, /1 条回收记录.*0 条未完成/u);
+});
+
+test('all-failed batches keep the selection and map unknown server errors to a fixed safe message', async t => {
+  const f = await fixture(t, { handler: call => {
+    if (!call.path.endsWith('/batch-delete')) return;
+    const result = batchResult(['record'], { record: 'failed' });
+    return json({ ...result, results: [{ ...result.results[0], code: 'SQLITE_PRIVATE_ERROR', message: 'path=/secret/production secret=do-not-display' }] });
+  } });
+  f.choose('record'); f.button('batch-delete').click(); await settle();
+  assert.deepEqual(f.selectedIds(), ['record']); assert.equal(f.button('batch-delete').disabled, false);
+  assert.match(f.root.querySelector('[data-trash-part="batch-results"]')!.textContent!, /删除未完成，请刷新并稍后重试/u);
+  assert.doesNotMatch(f.root.textContent!, /SQLITE_PRIVATE|production|do-not-display/u); assert.match(f.notices[0], /仍有 1 条未完成/u);
+});
+
+test('in-flight batch deletion blocks duplicate mutations and refresh, then updates the list without losing a dirty policy', async t => {
+  let release!: (response: Response) => void;
+  const f = await fixture(t, { items: [item('one'), item('two')], handler: call => call.path.endsWith('/batch-delete')
+    ? new Promise<Response>(resolve => { release = resolve; }) : undefined });
+  f.enable('73'); f.choose('one'); f.button('batch-delete').click(); f.button('batch-delete').click(); await settle();
+  const callsBefore = f.calls.length; await f.view.refresh();
+  assert.equal(f.calls.length, callsBefore); assert.equal(f.calls.filter(call => call.method === 'POST').length, 1);
+  assert.equal(f.button('empty').disabled, true); assert.equal(f.button('restore').disabled, true); assert.equal(f.checkbox('two').disabled, true);
+  assert.equal(f.input('days').disabled, true); f.setItems([item('two')]); release(json(batchResult(['one']))); await settle();
+  assert.equal(f.input('days').value, '73'); assert.equal(f.input('days').disabled, false); assert.deepEqual(f.selectedIds(), []);
+  assert.equal(f.button('empty').disabled, false); assert.match(f.root.querySelector('.trash-row')!.textContent!, /two/u);
+});
+
+test('network failure preserves selection and reloads authoritative rows before offering retry', async t => {
+  const f = await fixture(t, { items: [item('one'), item('two')], handler: call => {
+    if (call.path.endsWith('/batch-delete')) return Promise.reject(new Error('network offline'));
+  } });
+  f.choose('one'); f.calls.length = 0; f.button('batch-delete').click(); await settle();
+  assert.deepEqual(f.selectedIds(), ['one']); assert.equal(f.button('batch-delete').disabled, false); assert.equal(f.notices.length, 0);
+  assert.equal(f.calls[0].method, 'POST'); assert.equal(f.calls.filter(call => call.method === 'GET').length, 2);
+  assert.match(f.root.querySelector('[role="alert"]')!.textContent!, /请求未完成.*刷新后确认/u);
+  assert.equal(f.root.querySelector<HTMLElement>('[data-trash-part="batch-results"]')!.hidden, true);
+});
+
+test('HTTP failure messages are safe and a refreshed ownership denial clears the old selection', async t => {
+  let forbidden = false;
+  const f = await fixture(t, { handler: call => {
+    if (!call.path.endsWith('/batch-delete')) return;
+    if (forbidden) f.policy.canManage = false;
+    return json({ error: { code: 'PRIVATE_ERROR', message: 'secret-production-path' } }, forbidden ? 403 : 500);
+  } });
+  f.choose('record'); f.button('batch-delete').click(); await settle();
+  assert.deepEqual(f.selectedIds(), ['record']); assert.doesNotMatch(f.root.textContent!, /secret-production-path/u); assert.equal(f.notices.length, 0);
+  forbidden = true; f.button('batch-delete').click(); await settle();
+  assert.equal(f.root.querySelector('[data-trash-select]'), null); assert.equal(f.root.querySelector('[data-trash-action="batch-delete"]'), null);
+  assert.match(f.root.querySelector('[role="alert"]')!.textContent!, /没有执行此操作的权限/u);
+  f.policy.canManage = true; await f.view.refresh(); assert.deepEqual(f.selectedIds(), []);
+});
+
+test('invalid batch responses cannot clear selection or announce success and are followed by an authoritative refresh', async t => {
+  const cases: unknown[] = [null, { ...batchResult(['one', 'two']), deleted: 1 },
+    { ...batchResult(['one', 'two']), results: [{ id: 'one', status: 'deleted' }] },
+    { ...batchResult(['one', 'two']), results: [{ id: 'one', status: 'deleted' }, { id: 'one', status: 'deleted' }] },
+    { ...batchResult(['one', 'two']), results: [{ id: 'one', status: 'deleted' }, { id: 'outsider', status: 'deleted' }] },
+    { ...batchResult(['one', 'two']), results: [{ id: 'one', status: 'deleted' }, { id: 'two', status: 'success' }] }];
+  let response: unknown;
+  const f = await fixture(t, { items: [item('one'), item('two')], handler: call => call.path.endsWith('/batch-delete') ? json(response) : undefined });
+  f.selectLoaded();
+  for (response of cases) {
+    f.calls.length = 0; f.button('batch-delete').click(); await settle();
+    assert.deepEqual(f.selectedIds(), ['one', 'two']); assert.equal(f.notices.length, 0);
+    assert.equal(f.calls.filter(call => call.method === 'GET').length, 2);
+    assert.match(f.root.querySelector('[role="alert"]')!.textContent!, /结果无效.*确认实际状态/u);
+  }
+});
+
+for (const transition of ['owner', 'invalidate', 'dispose'] as const) {
+  test(`a late batch response cannot revive selection or results after ${transition}`, async t => {
+    let release!: (response: Response) => void;
+    const f = await fixture(t, { handler: call => call.path.endsWith('/batch-delete') ? new Promise<Response>(resolve => { release = resolve; }) : undefined });
+    f.choose('record'); f.button('batch-delete').click(); await settle();
+    if (transition === 'owner') f.view.setOwner(false);
+    if (transition === 'invalidate') f.view.invalidate('当前空间已失去权限。');
+    if (transition === 'dispose') { f.view.dispose(); f.root.innerHTML = '<p>其他空间</p>'; }
+    release(json(batchResult(['record']))); await settle(); assert.equal(f.notices.length, 0);
+    if (transition === 'dispose') { assert.equal(f.root.textContent, '其他空间'); return; }
+    assert.equal(f.root.querySelector('[data-trash-action="batch-delete"]'), null);
+    assert.equal(f.root.querySelector<HTMLElement>('[data-trash-part="batch-results"]')!.hidden, true);
+    if (transition === 'owner') f.view.setOwner(true);
+    await f.view.refresh(); assert.deepEqual(f.selectedIds(), []); assert.ok(f.button('batch-delete'));
+  });
+}
+
+test('a late list response after ownership loss cannot restore the previous selection', async t => {
+  let defer = false, release!: (response: Response) => void;
+  const f = await fixture(t, { handler: call => defer && call.path.includes('/trash?') ? new Promise<Response>(resolve => { release = resolve; }) : undefined });
+  f.choose('record'); defer = true; const refresh = f.view.refresh(); await settle(); f.view.setOwner(false);
+  release(json({ items: [item('late')], nextCursor: null })); await refresh;
+  assert.equal(f.root.querySelector('[data-trash-select]'), null); assert.doesNotMatch(f.root.textContent!, /late/u);
+  f.view.setOwner(true); assert.deepEqual(f.selectedIds(), []);
 });
 
 test('Workbench revalidates the trash view every three seconds and clears ownership controls when revoked', async t => {
