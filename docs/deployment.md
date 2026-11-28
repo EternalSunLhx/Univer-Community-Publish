@@ -15,7 +15,7 @@ sudo chmod 700 /volume1/docker/univer-community/data
 
 3. 打开 [Releases](https://github.com/EternalSunLhx/Univer-Community-Publish/releases)，从同一个 Release 下载 `.tar` 镜像包和 `SHA256SUMS`，放在同一目录。这是全部两个手动上传的附件；校验文件只包含该镜像包的一行 SHA-256。Release 正文直接列出完整镜像标签、摘要、组件版本及验证结果；保存页面地址和这些信息。
 4. 在这两个文件所在目录运行 `sha256sum -c SHA256SUMS`，确认镜像包显示 `OK`，再在 **Container Manager → 镜像 → 操作 → 导入 → 从文件添加** 中导入镜像包，等镜像出现在列表。离线导入不要求 NAS 先能访问 GHCR。[群晖镜像导入说明](https://kb.synology.com/index.php/en-us/DSM/help/ContainerManager/docker_image?version=7)
-5. 从[主 README 的完整示例](../README.md#4-填写-yaml)或[仓库模板](../deploy/compose.yaml)复制 YAML，保存为项目目录中的 `compose.yaml`。把 `REPLACE_WITH_RELEASE_TAG` 换成 Release 正文或导入镜像列表中的真实标签 `workspace-vX.Y.Z-build.N`；大标题 `workspace-vX.Y.Z` 不能直接用作镜像标签。填写实际 `POC_PUBLIC_ORIGIN`；例如 `http://192.0.2.10:18084` 中的文档示例 IP 必须替换。HTTPS 地址也须包含实际端口，不加路径。
+5. 从[主 README 的完整示例](../README.md#4-填写-yaml)或[仓库模板](../deploy/compose.yaml)复制 YAML，保存为项目目录中的 `compose.yaml`。把 `REPLACE_WITH_RELEASE_TAG` 换成 Release 正文或导入列表中的真实日期标签 `univer-community-YYYYMMDD-HHmm`。填写实际 `POC_PUBLIC_ORIGIN`；例如 `http://192.0.2.10:18084` 中的文档示例 IP 必须替换。HTTPS 地址也须包含实际端口，不加路径。
 6. 打开 **Container Manager → 项目 → 新增/创建**，项目名用 `univer-community`，路径选项目目录，来源上传修改好的 Compose，然后启动。[群晖项目向导](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project)
 7. 在项目详情检查容器状态、健康检查和日志。后续配置变更可通过项目的 YAML 配置页面应用；不能只修改一份未被项目采用的本地文件。
 
@@ -39,14 +39,14 @@ sudo docker compose -f compose.yaml logs --tail=100 office-univer
 
 ## 离线镜像
 
-发布产物中的离线镜像使用固定命名格式 `univer-community-vX.Y.Z-linux-amd64.tar`，例如 `univer-community-v0.7.1-linux-amd64.tar`，文件名不含 `build.N`。将同一 Release 的镜像包与 `SHA256SUMS` 放在同一目录，校验通过后再在镜像页面导入，或执行：
+离线镜像使用命名格式 `univer-community-YYYYMMDD-HHmm-linux-amd64.tar`，例如 `univer-community-20261128-0830-linux-amd64.tar`。日期时间为北京时间（UTC+8），精确到分钟，是本项目的构建发行标识，不是官方 Workspace 版本。Git 标签和镜像内部标签均为 `univer-community-YYYYMMDD-HHmm`，Release 标题对应显示相同日期时间，不带构建序号。将同一 Release 的镜像包与 `SHA256SUMS` 放在同一目录，校验通过后再导入，或执行以下示例：
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo docker image load -i univer-community-v0.7.1-linux-amd64.tar
+sudo docker image load -i univer-community-20261128-0830-linux-amd64.tar
 ```
 
-示例版本换成实际下载版本。**同一 Workspace 版本的不同 Release 可显示相同大标题并提供同名 tar**，但镜像内仍是唯一标签 `workspace-vX.Y.Z-build.N`。请把镜像包与同次 `SHA256SUMS` 一起保存，并记录 Release 页面地址和正文中的完整镜像标签，不能只凭标题或 tar 文件名判断构建版本。Release 不另附 Compose、JSON 清单或日志；详细日志可在对应 Actions 运行的工件中查看。
+示例日期时间换成实际附件名。每次新的正式构建，包括只有依赖更新的构建，都会记录精确到分钟的发行时间，用于区分同一天的不同产物；不替换旧附件。13 个官方组件的实际版本另列在 Release 正文中。Release 不另附 Compose、JSON 清单或日志；详细日志可在对应 Actions 工件中查看。
 
 离线导入后，Compose 使用镜像内完整标签，执行 `docker compose -f compose.yaml up -d --pull never`。支持该设置的 Compose 版本也可在服务下增加 `pull_policy: never`。在线部署可固定 Release 的完整仓库摘要 `ghcr.io/eternalsunlhx/univer-community@sha256:…`；离线 `docker load` 后优先使用其保留的标签，不能假设清单摘要已经注册为本地仓库引用。
 

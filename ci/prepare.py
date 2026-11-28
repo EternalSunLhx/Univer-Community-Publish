@@ -12,11 +12,11 @@ import subprocess
 import tempfile
 
 try:
-    from .release_common import (Api, checked_sha, components_fingerprint, components_snapshot,
-                                 load_config, positive, publication_tag, stable_snapshot, validate_components)
+    from .release_common import (Api, checked_sha, community_tag, components_fingerprint, components_snapshot,
+                                 load_config, next_publication_version, positive, publication_tag, stable_snapshot, validate_components)
 except ImportError:
-    from release_common import (Api, checked_sha, components_fingerprint, components_snapshot,
-                                load_config, positive, publication_tag, stable_snapshot, validate_components)
+    from release_common import (Api, checked_sha, community_tag, components_fingerprint, components_snapshot,
+                                load_config, next_publication_version, positive, publication_tag, stable_snapshot, validate_components)
 
 
 def digest(path):
@@ -57,8 +57,9 @@ def create_plan(repo, api, official_tag=None, expected_commit=None, expected_fin
         raise ValueError('The maintenance checkout differs from the workflow snapshot.')
     patch = Path(repo) / 'patches/workspace-community.patch'
     manifest = Path(repo) / 'ci/product-files.json'
-    release_tag = publication_tag(upstream, run_number)
-    return {'schema_version': 1, 'upstream': upstream, 'components': components,
+    publication_version = next_publication_version(api, config['repository'])
+    release_tag = community_tag(publication_version)
+    return {'schema_version': 2, 'publication_version': publication_version, 'upstream': upstream, 'components': components,
             'fingerprint': fingerprint, 'maintenance_sha': maintenance,
             'run_id': run_id, 'run_number': run_number, 'release_tag': release_tag,
             'repository': config['repository'], 'image': config['image'], 'image_tag': release_tag,
@@ -132,7 +133,7 @@ def materialize(repo, plan, output):
     if output.exists() and any(output.iterdir()):
         raise ValueError('Use a new empty source directory; an existing checkout is never replaced.')
     config = load_config(repo)
-    if not isinstance(plan, dict) or type(plan.get('schema_version')) is not int or plan['schema_version'] != 1:
+    if not isinstance(plan, dict) or type(plan.get('schema_version')) is not int or plan['schema_version'] not in (1, 2):
         raise ValueError('Unsupported build plan')
     validate_components(plan['components'], config)
     if plan.get('upstream') != plan['components']['workspace']['identity']:
@@ -140,7 +141,8 @@ def materialize(repo, plan, output):
     if components_fingerprint(plan['components']) != plan['fingerprint']:
         raise ValueError('Component matrix checksum differs from the build plan.')
     positive(plan.get('run_id')); positive(plan.get('run_number')); checked_sha(plan.get('maintenance_sha'))
-    expected_tag = publication_tag(plan['upstream'], plan['run_number'])
+    expected_tag = (community_tag(plan.get('publication_version')) if plan['schema_version'] == 2
+                    else publication_tag(plan['upstream'], plan['run_number']))
     if (any(plan.get(key) != config[key] for key in ('repository', 'image', 'platform'))
             or plan.get('release_tag') != expected_tag or plan.get('image_tag') != expected_tag):
         raise ValueError('Build publication identity differs from its configured maintenance inputs.')

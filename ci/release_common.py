@@ -1,7 +1,7 @@
 """Small shared GitHub metadata and immutable source/publication contracts."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -36,6 +36,16 @@ def positive(value):
 def checked_tag(value):
     if not isinstance(value, str) or not TAG.fullmatch(value):
         raise ValueError('Expected an explicit stable vMAJOR.MINOR.PATCH tag')
+    return value
+
+
+def checked_publication_version(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{8}-[0-9]{4}', value):
+        raise ValueError('Expected a Beijing publication minute in YYYYMMDD-HHmm format')
+    try:
+        datetime.strptime(value, '%Y%m%d-%H%M')
+    except ValueError:
+        raise ValueError('Publication version is not a real calendar date/minute') from None
     return value
 
 
@@ -315,7 +325,7 @@ def components_fingerprint(components):
 
 def validate_receipt(record):
     if (not isinstance(record, dict) or type(record.get('schema_version')) is not int
-            or record['schema_version'] != 1 or record.get('status') != 'complete'):
+            or record['schema_version'] not in (1, 2) or record.get('status') != 'complete'):
         raise ValueError('Unsupported complete publication receipt')
     validate_snapshot(record.get('upstream')); checked_sha(record.get('maintenance_sha'))
     validate_components(record.get('components'))
@@ -326,6 +336,10 @@ def validate_receipt(record):
     if (not isinstance(record.get('image_digest'), str) or not re.fullmatch(r'sha256:[0-9a-f]{64}', record['image_digest'])
             or not isinstance(record.get('archive_sha256'), str) or not SHA256.fullmatch(record['archive_sha256'])):
         raise ValueError('Publication receipt lacks exact image/archive hashes')
+    if record['schema_version'] == 2:
+        tag = receipt_publication_tag(record)
+        if record.get('image_tag') not in (tag, publication_tag(record['upstream'], record['run_number'])):
+            raise ValueError('Publication receipt has an unrecognized clean or migrated image tag')
     return record
 
 
@@ -350,3 +364,70 @@ def parse_receipt(body):
 
 def publication_tag(upstream, run_number):
     return 'workspace-' + checked_tag(upstream['tag']) + '-build.' + str(positive(run_number))
+
+
+def community_tag(version):
+    return 'univer-community-' + checked_publication_version(version)
+
+
+def receipt_publication_tag(receipt):
+    """Read a canonical public tag, retaining the original v1 history contract."""
+    if not isinstance(receipt, dict) or type(receipt.get('schema_version')) is not int:
+        raise ValueError('Unsupported publication receipt tag schema')
+    if receipt['schema_version'] == 1:
+        return publication_tag(receipt['upstream'], receipt['run_number'])
+    if receipt['schema_version'] == 2:
+        tag = community_tag(receipt.get('publication_version'))
+        if receipt.get('release_tag') != tag:
+            raise ValueError('Publication receipt public tag differs from its canonical version')
+        return tag
+    raise ValueError('Unsupported publication receipt tag schema')
+
+
+def next_publication_version(api, repository, now=None):
+    """Propose the current Beijing minute; the caller serializes the workflow.
+
+    Published releases, pending drafts and bare clean Git tags reserve minutes.
+    Same-minute collisions and backward clocks stop instead of inventing a
+    suffix or a future timestamp. Original v1 build tags remain readable.
+    """
+    if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository):
+        raise ValueError('Invalid publication repository')
+    beijing = timezone(timedelta(hours=8))
+    now = datetime.now(beijing) if now is None else now
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('Publication time must be a timezone-aware datetime')
+    candidate = checked_publication_version(now.astimezone(beijing).strftime('%Y%m%d-%H%M'))
+    versions = []
+
+    def record_tag(tag):
+        if not isinstance(tag, str):
+            raise ValueError('Invalid publication tag listing')
+        if tag.startswith('univer-community-'):
+            versions.append(checked_publication_version(tag.removeprefix('univer-community-')))
+
+    for collection in ('releases', 'tags'):
+        for page in range(1, 6):
+            status, values = api.request('GET', f'/repos/{repository}/{collection}?per_page=100&page={page}')
+            if status != 200 or not isinstance(values, list) or len(values) > 100:
+                raise RuntimeError('Could not inspect reserved community publication versions')
+            for value in values:
+                if not isinstance(value, dict):
+                    raise ValueError('Invalid community publication listing')
+                if collection == 'releases':
+                    tag = value.get('tag_name')
+                    receipt = parse_receipt(value.get('body'))
+                    if receipt is not None:
+                        positive(value.get('id'))
+                        if receipt_publication_tag(receipt) != tag:
+                            raise ValueError('Published receipt and public tag identify different community versions')
+                    record_tag(tag)
+                else:
+                    record_tag(value.get('name'))
+            if len(values) < 100:
+                break
+        else:
+            raise ValueError('Reserved publication version history exceeded its bounded window')
+    if versions and candidate <= max(versions):
+        raise ValueError('The current Beijing publication minute is already reserved or precedes a reserved version')
+    return candidate

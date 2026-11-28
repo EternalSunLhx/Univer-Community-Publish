@@ -22,8 +22,11 @@ const nodeVersion = plan.components?.node?.version;
 const sdkVersion = plan.components?.univer?.version;
 if (!/^\d+\.\d+\.\d+$/.test(nodeVersion ?? '') || Number(nodeVersion.split('.')[0]) < 24) throw Error('Plan must select Node.js >=24 with an exact stable version.');
 if (!/^\d+\.\d+\.\d+$/.test(sdkVersion ?? '')) throw Error('Plan must select an exact stable Univer version.');
-if (plan.image !== 'ghcr.io/eternalsunlhx/univer-community' || !/^workspace-v\d+\.\d+\.\d+-build\.\d+$/.test(plan.image_tag ?? '')
-  || plan.release_tag !== plan.image_tag || !/^[0-9a-f]{40}$/.test(plan.maintenance_sha ?? '')) throw Error('Invalid publication image identity.');
+const version = plan.publication_version;
+const validMinute = /^\d{8}-\d{4}$/.test(version ?? '');
+if (plan.schema_version !== 2 || !validMinute || plan.image !== 'ghcr.io/eternalsunlhx/univer-community'
+  || plan.release_tag !== `univer-community-${version}` || plan.image_tag !== plan.release_tag
+  || !/^[0-9a-f]{40}$/.test(plan.maintenance_sha ?? '')) throw Error('Invalid publication image identity.');
 console.log([nodeVersion, sdkVersion, plan.image, plan.image_tag, plan.maintenance_sha].join('\n'));
 NODE
 )"
@@ -76,9 +79,7 @@ image_id="$(docker image inspect --format '{{.Id}}' "$image")"
 printf '%s\n' "$image_id" > "$output/image-id.txt"
 node "$repository/ci/smoke-image.mjs" "$image_id" "$output/smoke-image.json" 2>&1 | tee "$output/smoke-image.log"
 [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$image_id" ]] || fail 'The image tag changed after verification.'
-workspace_version="${image_tag#workspace-}"
-workspace_version="${workspace_version%-build.*}"
-archive="univer-community-${workspace_version}-linux-amd64.tar"
+archive="${image_tag}-linux-amd64.tar"
 docker image save --output "$output/$archive" "$image"
 [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$image_id" ]] || fail 'The image tag changed while saving the verified archive.'
 node --input-type=module - "$output" <<'NODE'

@@ -58,7 +58,7 @@ def published_receipt(api, target, components, fingerprint, source_checker):
                     raise ValueError('Previously recorded official component version changed its immutable identity')
             if receipt['fingerprint'] != fingerprint:
                 continue
-            tag = common.publication_tag(receipt['upstream'], receipt['run_number'])
+            tag = common.receipt_publication_tag(receipt)
             if (type(release.get('id')) is not int or release['id'] <= 0
                     or release.get('tag_name') != tag or release.get('draft') is not False
                     or release.get('prerelease') is not False

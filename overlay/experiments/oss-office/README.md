@@ -43,7 +43,11 @@ bash ci/build-image.sh ../univer-community-source ../univer-community-source/sou
 
 输出目录必须为空。该入口依次解析锁文件、使用冻结锁文件安装依赖、执行 `pnpm typecheck`、`pnpm test`、`pnpm build`，审计依赖并验证最终镜像。构建需要 Linux x64 与可用 Docker。
 
-验证通过后，Release 大标题显示 `workspace-vX.Y.Z`，手动上传的附件只有 `univer-community-vX.Y.Z-linux-amd64.tar` 与 `SHA256SUMS` 两个，校验文件只包含该镜像包的一行 SHA-256。tar 文件名不变，镜像内部仍使用唯一标签 `workspace-vX.Y.Z-build.N`。从同一个 Release 下载两个附件，并运行 `sha256sum -c SHA256SUMS` 校验。完整镜像标签、组件版本和验证结果直接列在 Release 正文，详细日志在对应 Actions 工件中。不同依赖组合可提供同名 tar，不能仅凭标题或文件名判断构建身份。部署 YAML 从[主 README](../../../README.md#4-填写-yaml)或[仓库模板](../../../deploy/compose.yaml)复制，再填写真实镜像标签。
+发行使用北京时间（UTC+8）的日期时间标识 `YYYYMMDD-HHmm`，精确到分钟，不带构建序号。Git 标签与镜像内部标签均为 `univer-community-YYYYMMDD-HHmm`；Release 标题如 `Univer Community 20261128-0830`。同一分钟的标识已占用时会停止发布而不覆盖已有产物。官方 Workspace 与其他依赖的版本单独记录。
+
+手动上传的附件只有 `univer-community-YYYYMMDD-HHmm-linux-amd64.tar` 与 `SHA256SUMS` 两个，校验文件只含该 tar 的一行 SHA-256。新发行使用新日期时间标识，不覆盖旧附件。从同一个 Release 下载两个文件，并运行 `sha256sum -c SHA256SUMS` 校验。13 个上游组件的真实版本、镜像摘要和验证结果直接列在正文，详细日志在对应 Actions 工件中。
+
+部署 YAML 从[主 README](../../../README.md#4-填写-yaml)或[仓库模板](../../../deploy/compose.yaml)复制，镜像填写该次 Release 的日期标签，例如 `univer-community-20261128-0830`。离线 tar 内部也使用同一个标签，导入后可在群晖镜像列表核对。
 
 开发时在物化后的 `experiments/oss-office` 中工作，不修改临时检出的官方上游；改动应回到本仓库 overlay 或显式补丁。已安装与该次计划匹配的锁定依赖后，可运行：
 

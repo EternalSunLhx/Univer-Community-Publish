@@ -137,6 +137,29 @@ class PublishTests(unittest.TestCase):
     def complete(self, value=None):
         return {**copy.deepcopy(value or self.result), 'status': 'complete', 'image_digest': IMAGE_DIGEST}
 
+    def use_date_version(self, version='20261128-0830', *, migrated=False):
+        legacy_image = self.result['image_tag']
+        tag = common.community_tag(version)
+        self.result.update(schema_version=2, publication_version=version, release_tag=tag,
+                           image_tag=legacy_image if migrated else tag)
+        archive = self.directory / ('univer-community-' + version + '-linux-amd64.tar')
+        original = self.directory / self.result['archive_filename']
+        if archive != original:
+            original.rename(archive)
+        self.result['archive_filename'] = archive.name
+        if migrated:
+            self.result.update(status='complete', image_digest=IMAGE_DIGEST)
+        self.write_receipts()
+
+    def public_record(self, value=None, **changes):
+        value = value or self.complete()
+        tag = common.receipt_publication_tag(value)
+        record = {'id': 22, 'tag_name': tag, 'name': tag, 'draft': False, 'prerelease': False,
+                  'html_url': f'https://github.com/{self.config["repository"]}/releases/tag/{tag}',
+                  'body': common.RECEIPT_PREFIX + json.dumps(value) + ' -->'}
+        record.update(changes)
+        return record
+
     def pending_body(self, **changes):
         seal = {key: self.result[key] for key in ('archive_sha256', 'maintenance_sha', 'fingerprint', 'image_id', 'run_id')}
         seal.update(changes)
@@ -152,6 +175,173 @@ class PublishTests(unittest.TestCase):
 
     def test_exact_verified_archive_and_receipts_are_accepted(self):
         self.assertEqual(self.verify(), self.directory / self.result['archive_filename'])
+
+    def test_date_community_version_is_independent_from_the_official_workspace_baseline(self):
+        self.use_date_version()
+        self.assertEqual(self.result['upstream']['tag'], 'v0.7.1')
+        self.assertEqual(self.verify().name, 'univer-community-20261128-0830-linux-amd64.tar')
+        self.assertEqual(self.result['release_tag'], 'univer-community-20261128-0830')
+        self.assertEqual(self.result['image_tag'], 'univer-community-20261128-0830')
+
+    def test_date_build_rejects_nonminute_or_invalid_calendar_versions_before_writes(self):
+        self.use_date_version()
+        for version in ('v0.1.0', '2026.11.28-083000', '20261128-083000', '20260230-0830', '20261128-2460'):
+            with self.subTest(version=version):
+                self.result.update(publication_version=version, release_tag='univer-community-' + version,
+                                   image_tag='univer-community-' + version)
+                self.assert_rejected_without_publication()
+
+    def test_new_date_version_build_cannot_use_a_legacy_image_or_baseline_archive_name(self):
+        self.use_date_version()
+        self.result['image_tag'] = common.publication_tag(self.result['upstream'], self.result['run_number'])
+        self.assert_rejected_without_publication()
+        self.result['image_tag'] = self.result['release_tag']
+        self.result['archive_filename'] = 'univer-community-v0.7.1-linux-amd64.tar'
+        self.assert_rejected_without_publication()
+
+    def test_migrated_complete_receipt_can_confirm_the_same_old_archive_without_any_writes(self):
+        original_hash = self.result['archive_sha256']
+        self.use_date_version('20261128-0829', migrated=True)
+        self.assertEqual(self.verify().name, 'univer-community-20261128-0829-linux-amd64.tar')
+        record = self.public_record()
+        calls = []
+
+        class MigratedApi:
+            def request(inner, method, path, data=None):
+                calls.append((method, path, data))
+                self.assertEqual(method, 'GET')
+                self.assertEqual(path, f'/repos/{self.config["repository"]}/releases/tags/univer-community-20261128-0829')
+                return 200, record
+
+        with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=self.readonly_run), \
+                patch.object(publish, 'upload_asset') as upload:
+            publish.publish(self.repo, self.directory, MigratedApi())
+        upload.assert_not_called()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.result['archive_sha256'], original_hash)
+        receipt = common.parse_receipt(record['body'])
+        self.assertEqual(receipt['release_tag'], 'univer-community-20261128-0829')
+        self.assertEqual(receipt['image_tag'], 'workspace-v0.7.1-build.5')
+        self.assertEqual(receipt['image_id'], IMAGE_ID)
+
+    def test_migration_receipt_cannot_create_a_new_date_release_or_resume_a_draft(self):
+        self.use_date_version('20261128-0829', migrated=True)
+        for existing_body in (None, self.pending_body()):
+            with self.subTest(existing=existing_body is not None):
+                api = DraftApi(self.config['repository'], self.result['release_tag'], existing_body)
+                with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=self.readonly_run):
+                    with self.assertRaisesRegex(ValueError, 'legacy'):
+                        publish.publish(self.repo, self.directory, api)
+                self.assertTrue(all(method == 'GET' for method, _, _ in api.calls))
+
+    def test_date_receipt_cannot_deduplicate_another_release_or_noncanonical_published_url(self):
+        self.use_date_version('20261128-0829', migrated=True)
+        wrong_receipt = self.complete()
+        wrong_receipt.update(publication_version='20261128-0830', release_tag=common.community_tag('20261128-0830'))
+        for record in (self.public_record(body=common.RECEIPT_PREFIX + json.dumps(wrong_receipt) + ' -->'),
+                       self.public_record(html_url=f'https://github.com/{self.config["repository"]}/releases/tag/workspace-v0.7.1-build.5'),
+                       self.public_record(draft=True), self.public_record(prerelease=True)):
+            calls = []
+            class WrongReleaseApi:
+                def request(inner, method, path, data=None):
+                    calls.append((method, path, data))
+                    self.assertEqual(method, 'GET')
+                    return 200, record
+            with self.subTest(record=record), patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=self.readonly_run):
+                with self.assertRaisesRegex(ValueError, 'another build'):
+                    publish.publish(self.repo, self.directory, WrongReleaseApi())
+            self.assertTrue(all(method == 'GET' for method, _, _ in calls))
+
+    def test_latest_lookup_accepts_the_migrated_date_tag_and_exact_legacy_image(self):
+        self.use_date_version('20261128-0829', migrated=True)
+        record = self.public_record()
+        class LatestApi:
+            def request(inner, method, path, data=None):
+                self.assertEqual(method, 'GET')
+                self.assertEqual(path, f'/repos/{self.config["repository"]}/releases/latest')
+                return 200, record
+        self.assertTrue(publish.allows_latest(LatestApi(), self.config['repository'], self.result))
+        record['tag_name'] = 'workspace-v0.7.1-build.5'
+        with self.assertRaises(ValueError):
+            publish.allows_latest(LatestApi(), self.config['repository'], self.result)
+
+    def test_latest_order_uses_date_versions_and_keeps_legacy_history_behind_the_date_scheme(self):
+        legacy = self.complete()
+        self.use_date_version('20261128-0830')
+        record = None
+        class LatestApi:
+            def request(inner, method, path, data=None):
+                self.assertEqual(method, 'GET')
+                return 200, record
+        for version, run_number, expected in (('20261128-0829', 100, True), ('20261128-0830', 5, True), ('20261128-0831', 1, False)):
+            value = self.complete()
+            tag = common.community_tag(version)
+            value.update(publication_version=version, release_tag=tag, image_tag=tag, run_number=run_number)
+            record = self.public_record(value)
+            with self.subTest(version=version):
+                self.assertEqual(publish.allows_latest(LatestApi(), self.config['repository'], self.result), expected)
+        record = self.public_record(legacy)
+        self.assertTrue(publish.allows_latest(LatestApi(), self.config['repository'], self.result))
+        record = self.public_record(self.complete())
+        self.assertFalse(publish.allows_latest(LatestApi(), self.config['repository'], legacy))
+
+    def test_reserved_date_release_cannot_be_overwritten_by_other_image_or_archive_bytes(self):
+        self.use_date_version('20261128-0830')
+        for field, value in (('archive_sha256', 'f' * 64), ('image_id', 'sha256:' + 'f' * 64)):
+            complete = self.complete()
+            complete[field] = value
+            record = self.public_record(complete)
+            calls = []
+            class CollisionApi:
+                def request(inner, method, path, data=None):
+                    calls.append((method, path, data))
+                    self.assertEqual(method, 'GET')
+                    return 200, record
+            with self.subTest(field=field), patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=self.readonly_run):
+                with self.assertRaisesRegex(ValueError, 'another build'):
+                    publish.publish(self.repo, self.directory, CollisionApi())
+            self.assertEqual(len(calls), 1)
+
+    def test_new_date_version_publishes_its_own_tag_name_and_archive_with_an_older_official_baseline(self):
+        self.use_date_version('20261128-0830')
+        outer = self
+        class PublishingApi(DraftApi):
+            def request(inner, method, path, data=None):
+                if method == 'GET' and path.endswith('/releases/latest'):
+                    return 404, None
+                if method == 'GET' and path.endswith('/git/ref/heads/main'):
+                    return 200, {'object': {'sha': MAINTENANCE}}
+                if method == 'PATCH':
+                    inner.calls.append((method, path, data))
+                    return 200, {'id': 22, 'tag_name': inner.tag, 'draft': False, 'prerelease': False,
+                                 'html_url': f'https://github.com/{inner.target}/releases/tag/{inner.tag}'}
+                return super().request(method, path, data)
+        api = PublishingApi(self.config['repository'], self.result['release_tag'])
+        def local_run(*args, **kwargs):
+            if args[0] == 'git': return self.readonly_run(*args, **kwargs)
+            if args[:3] == ('docker', 'image', 'inspect'):
+                self.assertEqual(args[3], outer.result['image'] + ':univer-community-20261128-0830')
+                return json.dumps([{'Id': IMAGE_ID, 'Architecture': 'amd64', 'Os': 'linux',
+                                    'RepoDigests': [self.result['image'] + '@' + IMAGE_DIGEST]}])
+            if args[:2] in (('docker', 'load'), ('docker', 'login'), ('docker', 'push')): return ''
+            raise AssertionError('Unexpected publication command')
+        with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=local_run), \
+                patch.object(publish, 'upload_asset') as upload, patch.object(publish, 'components_snapshot', return_value=self.components):
+            publish.publish(self.repo, self.directory, api)
+        reservations = [data for method, _, data in api.calls if method == 'POST']
+        updates = [data for method, _, data in api.calls if method == 'PATCH']
+        self.assertEqual(reservations[0]['tag_name'], 'univer-community-20261128-0830')
+        self.assertEqual(reservations[0]['name'], 'Univer Community 20261128-0830')
+        self.assertEqual(updates[0]['name'], 'Univer Community 20261128-0830')
+        receipt = common.parse_receipt(updates[0]['body'])
+        self.assertEqual(receipt['upstream']['tag'], 'v0.7.1')
+        self.assertEqual(receipt['publication_version'], '20261128-0830')
+        self.assertEqual(receipt['release_tag'], receipt['image_tag'])
+        self.assertEqual(receipt['archive_filename'], 'univer-community-20261128-0830-linux-amd64.tar')
+        self.assertEqual(upload.call_count, 2)
+        human = updates[0]['body'].split(common.RECEIPT_PREFIX)[0]
+        self.assertIn('社区版本 **20261128-0830**', human)
+        self.assertIn('Workspace 稳定源码基线 **v0.7.1**', human)
 
     def test_archive_or_lockfile_checksum_failure_has_no_publication_side_effects(self):
         for key in ('archive_sha256', 'lockfile_sha256'):
@@ -391,7 +581,12 @@ class PublishTests(unittest.TestCase):
         self.assertIn('https://github.com/dream-num/univer/releases/tag/v1.6.2', human)
         self.assertIn('https://github.com/dream-num/univer/compare/v1.6.1...v1.6.2', human)
         workspace_name = next(spec['name'] for spec in self.config['components'] if spec['id'] == 'workspace')
-        self.assertNotIn('| ' + workspace_name + ' |', human)
+        changes = human.split('### 本次组件版本')[0]
+        self.assertNotIn('| ' + workspace_name + ' |', changes)
+        inventory = human.split('### 本次组件版本')[1]
+        for spec in self.config['components']:
+            self.assertIn('| ' + spec['name'] + ' |', inventory)
+            self.assertIn(self.result['components'][spec['id']]['identity']['html_url'], inventory)
         self.assertEqual(common.parse_receipt(notes)['fingerprint'], self.result['fingerprint'])
 
     def test_notes_treat_summary_only_changes_as_maintenance_not_an_upstream_release(self):

@@ -17,6 +17,9 @@ on:
         type: string
 permissions:
   contents: read
+concurrency:
+  group: synology-community-release
+  cancel-in-progress: false
 jobs:
   build:
     if: github.repository == 'EternalSunLhx/Univer-Community-Publish' && github.ref == 'refs/heads/main'

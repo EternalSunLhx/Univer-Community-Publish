@@ -67,7 +67,8 @@ class PrepareTests(unittest.TestCase):
         return subprocess.check_output(['git', '-C', str(repo), *args], text=True, stderr=subprocess.PIPE).strip()
 
     def plan(self, **kwargs):
-        with patch.object(prepare, 'components_snapshot', return_value=copy.deepcopy(self.components)):
+        with patch.object(prepare, 'components_snapshot', return_value=copy.deepcopy(self.components)), \
+                patch.object(prepare, 'next_publication_version', return_value='20261128-0830'):
             return prepare.create_plan(self.repo, object(), run_number=5, run_id=501, **kwargs)
 
     def materialize(self, plan, destination=None):
@@ -91,7 +92,10 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(plan['maintenance_sha'], self.maintenance_sha)
         self.assertEqual(plan['upstream'], self.components['workspace']['identity'])
         self.assertEqual(plan['fingerprint'], common.components_fingerprint(plan['components']))
-        self.assertEqual(plan['release_tag'], 'workspace-v0.7.1-build.5')
+        self.assertEqual(plan['schema_version'], 2)
+        self.assertEqual(plan['publication_version'], '20261128-0830')
+        self.assertEqual(plan['release_tag'], 'univer-community-20261128-0830')
+        self.assertEqual(plan['image_tag'], plan['release_tag'])
         self.assertEqual(plan['patch_sha256'], prepare.digest(self.repo/'patches/workspace-community.patch'))
         self.assertEqual(plan['product_manifest_sha256'], prepare.digest(self.repo/'ci/product-files.json'))
 

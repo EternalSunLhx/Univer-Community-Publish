@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -26,6 +27,7 @@ for _key, _repo, _tag, _version in (('ws', 'websockets/ws', '8.19.0', '8.19.0'),
                        'tag': _tag, 'html_url': f'https://github.com/{_repo}/releases/tag/{_tag}'},
                        'version': _version, 'summary': _key + ' changes'}
 FINGERPRINT = common.components_fingerprint(COMPONENTS)
+NOW = datetime(2026, 11, 28, 0, 30, 42, tzinfo=timezone.utc)
 
 
 class FakeApi:
@@ -84,6 +86,18 @@ class FakeApi:
         raise AssertionError('Unexpected API read: ' + path)
 
 
+class VersionApi:
+    def __init__(self, releases=None, tags=None):
+        self.releases = releases or []; self.tags = tags or []; self.calls = []
+
+    def request(self, method, path, data=None):
+        self.calls.append((method, path, data))
+        assert method == 'GET' and data is None
+        page = int(path.rsplit('=', 1)[-1])
+        values = self.releases if '/releases?' in path else self.tags
+        return 200, copy.deepcopy(values[(page-1)*100:page*100])
+
+
 def attempt(**changes):
     run = {'id': 81, 'run_number': 5, 'event': 'workflow_dispatch', 'head_branch': 'main', 'head_sha': OLD,
            'workflow_id': 31, 'path': '.github/workflows/' + common.WORKFLOW, 'repository': {'full_name': TARGET},
@@ -104,7 +118,7 @@ def receipt(**changes):
 
 
 def publication(value=None, **changes):
-    value = value or receipt(); tag = common.publication_tag(value['upstream'], value['run_number'])
+    value = value or receipt(); tag = common.receipt_publication_tag(value)
     release = {'id': 22, 'tag_name': tag, 'draft': False, 'prerelease': False,
                'html_url': f'https://github.com/{TARGET}/releases/tag/{tag}',
                'body': 'Downloads\n' + common.RECEIPT_PREFIX + json.dumps(value) + ' -->'}
@@ -294,6 +308,105 @@ Together, we innovate.
         self.api.releases = [publication()]
         result = self.check(); self.assertEqual(result['reason'], 'published'); self.assertEqual(self.posts(), [])
         self.assertFalse(any('/actions/workflows/' in path for _, path, _ in self.api.calls))
+
+    def test_clean_migrated_public_tag_deduplicates_the_original_component_matrix(self):
+        value = receipt(schema_version=2, publication_version='20261128-0812', release_tag='univer-community-20261128-0812',
+                        image_tag=common.publication_tag(UP, 5))
+        self.api.releases = [publication(value)]
+        result = self.check()
+        self.assertEqual(result['reason'], 'published')
+        self.assertEqual(result['publication']['tag'], 'univer-community-20261128-0812')
+        self.assertEqual(value['image_tag'], 'workspace-v0.23.0-build.5')
+        self.assertEqual(result['fingerprint'], FINGERPRINT)
+        self.assertEqual(self.posts(), [])
+
+    def test_v2_public_version_can_be_independent_while_clean_image_matches_public_tag(self):
+        value = receipt(schema_version=2, publication_version='20261128-0830', release_tag='univer-community-20261128-0830',
+                        image_tag='univer-community-20261128-0830')
+        self.assertEqual(common.validate_receipt(value), value)
+        self.assertEqual(common.receipt_publication_tag(value), 'univer-community-20261128-0830')
+        self.api.releases = [publication(value)]
+        self.assertEqual(self.check()['reason'], 'published')
+        self.assertEqual(self.posts(), [])
+
+    def test_v2_receipt_rejects_forged_public_version_release_or_migrated_image_tag(self):
+        valid = receipt(schema_version=2, publication_version='20261128-0830', release_tag='univer-community-20261128-0830',
+                        image_tag=common.publication_tag(UP, 5))
+        for key, invalid in (('publication_version', 'v0.1.0'), ('publication_version', '2026.11.28-0830'),
+                             ('publication_version', '20261128-083000'), ('publication_version', '20260230-0830'),
+                             ('release_tag', 'workspace-20261128-0830'), ('release_tag', 'univer-community-20261128-0830-build.5'),
+                             ('image_tag', 'workspace-v0.23.0-build.4'), ('image_tag', 'univer-community-20261128-0831'),
+                             ('schema_version', True)):
+            with self.subTest(field=key, invalid=invalid):
+                value = {**valid, key: invalid}
+                with self.assertRaises(ValueError): common.validate_receipt(value)
+        self.api.releases = [publication(valid, tag_name='workspace-v0.23.0-build.5')]
+        with self.assertRaises(ValueError): self.check()
+        self.assertEqual(self.posts(), [])
+
+    def test_v1_history_still_parses_and_uses_the_original_unique_publication_tag(self):
+        original = receipt()
+        parsed = common.parse_receipt(common.RECEIPT_PREFIX+json.dumps(original)+' -->')
+        self.assertEqual(parsed, original)
+        self.assertNotIn('publication_version', parsed)
+        self.assertEqual(common.receipt_publication_tag(parsed), 'workspace-v0.23.0-build.5')
+        self.api.releases = [publication(original)]
+        self.assertEqual(self.check()['reason'], 'published')
+        self.assertEqual(self.posts(), [])
+
+    def test_own_version_is_the_actual_beijing_minute_independent_of_upstream_version(self):
+        api = VersionApi()
+        self.assertEqual(common.next_publication_version(api, TARGET, NOW), '20261128-0830')
+        self.assertEqual(common.community_tag('20261128-0830'), 'univer-community-20261128-0830')
+        rollover = datetime(2026, 11, 27, 16, 1, 59, tzinfo=timezone.utc)
+        self.assertEqual(common.next_publication_version(api, TARGET, rollover), '20261128-0001')
+
+    def test_date_allocator_includes_drafts_and_bare_tags_without_inventing_a_counter(self):
+        reserved = {'id': 22, 'tag_name': 'univer-community-20261128-0812', 'draft': True, 'body': '<!-- pending -->'}
+        api = VersionApi([reserved], [{'name': 'univer-community-20261128-0829'}, {'name': 'univer-community-20261128-0828'}])
+        self.assertEqual(common.next_publication_version(api, TARGET, NOW), '20261128-0830')
+        self.assertEqual(len(api.calls), 2)
+
+    def test_clean_published_matrix_and_pending_draft_versions_are_not_reused(self):
+        complete = receipt(schema_version=2, publication_version='20261128-0812', release_tag='univer-community-20261128-0812',
+                           image_tag='workspace-v0.23.0-build.5')
+        for tag in ('univer-community-20261128-0830', 'univer-community-20261128-0831'):
+            with self.subTest(tag=tag):
+                api = VersionApi([publication(complete), {'id': 23, 'tag_name': tag, 'draft': True, 'body': 'reserved'}])
+                with self.assertRaisesRegex(ValueError, 'already reserved or precedes'):
+                    common.next_publication_version(api, TARGET, NOW)
+
+    def test_legacy_semver_build_history_remains_readable_without_affecting_date_version(self):
+        api = VersionApi([publication(receipt())], [{'name': 'workspace-v99.9.9-build.100'}])
+        self.assertEqual(common.next_publication_version(api, TARGET, NOW), '20261128-0830')
+
+    def test_version_allocator_rejects_malformed_receipts_or_forged_public_tags(self):
+        complete = receipt(schema_version=2, publication_version='20261128-0812', release_tag='univer-community-20261128-0812',
+                           image_tag='univer-community-20261128-0812')
+        for release in ({'tag_name': 'univer-community-20261128-0812', 'body': common.RECEIPT_PREFIX+'{} -->'},
+                        publication(complete, tag_name='univer-community-20261128-0813')):
+            with self.subTest(release=release):
+                with self.assertRaises(ValueError): common.next_publication_version(VersionApi([release]), TARGET, NOW)
+        with self.assertRaises(ValueError):
+            common.next_publication_version(VersionApi(tags=[{'name': 'univer-community-20260230-0830'}]), TARGET, NOW)
+
+    def test_version_allocator_paginates_and_rejects_unknown_or_unbounded_history(self):
+        unrelated = [{'id': index+100, 'tag_name': 'other-'+str(index), 'body': None} for index in range(100)]
+        api = VersionApi(unrelated+[{'id': 1, 'tag_name': 'univer-community-20261128-0829', 'draft': True}])
+        self.assertEqual(common.next_publication_version(api, TARGET, NOW), '20261128-0830')
+        with self.assertRaises(ValueError): common.next_publication_version(VersionApi(unrelated*5), TARGET, NOW)
+        class Unavailable:
+            def request(inner, method, path, data=None): return 503, None
+        with self.assertRaises(RuntimeError): common.next_publication_version(Unavailable(), TARGET, NOW)
+
+    def test_publication_minute_rejects_noncalendar_dates_extra_seconds_and_naive_clocks(self):
+        for invalid in ('2026.11.28-0830', '20261128-083000', '20260229-0830', '20261301-0830',
+                        '20261128-2400', '20261128-0860', 'v0.1.0', '2026112-0830'):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError): common.checked_publication_version(invalid)
+        self.assertEqual(common.checked_publication_version('20240229-2359'), '20240229-2359')
+        with self.assertRaises(ValueError):
+            common.next_publication_version(VersionApi(), TARGET, datetime(2026, 11, 28, 8, 30))
 
     def test_upstream_retarget_or_changed_release_identity_is_never_deduplicated(self):
         for field, value in (('commit', 'f'*40), ('tag_object', 'f'*40), ('tree', 'f'*40), ('release_id', 99),

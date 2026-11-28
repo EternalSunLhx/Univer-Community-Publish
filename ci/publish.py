@@ -14,11 +14,11 @@ from urllib.parse import urlencode
 try:
     from .release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
                                 components_fingerprint, components_snapshot, load_config, parse_receipt,
-                                publication_tag, require_json, validate_components, validate_receipt)
+                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt)
 except ImportError:
     from release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
                                 components_fingerprint, components_snapshot, load_config, parse_receipt,
-                                publication_tag, require_json, validate_components, validate_receipt)
+                                publication_tag, receipt_publication_tag, require_json, validate_components, validate_receipt)
 
 PENDING_PREFIX = '<!-- univer-community-pending:'
 
@@ -49,13 +49,19 @@ def verify_sources(api, components):
 def verify_result(repo, directory, result):
     config = load_config(repo)
     validate_components(result['components'], config)
+    tag = receipt_publication_tag(result)
+    if result['schema_version'] == 2 and result.get('image_tag') != tag:
+        # The already-published migration keeps its verified legacy archive.
+        # Such a receipt may confirm an existing release, never create a build.
+        validate_receipt(result)
+    elif result.get('image_tag') != tag:
+        raise ValueError('Build image tag differs from the publication identity')
     if (result['fingerprint'] != components_fingerprint(result['components'])
             or result['upstream'] != result['components']['workspace']['identity']
             or result['repository'] != config['repository'] or result['image'] != config['image']
             or result['platform'] != 'linux/amd64'
             or result['maintenance_sha'] != run('git', '-C', str(repo), 'rev-parse', 'HEAD')
-            or result['release_tag'] != 'workspace-' + result['upstream']['tag'] + '-build.' + str(result['run_number'])
-            or result['image_tag'] != result['release_tag']):
+            or result['release_tag'] != tag):
         raise ValueError('Build result differs from the checked-out publication identity')
     for key, environment in [('run_id', 'GITHUB_RUN_ID'), ('run_number', 'GITHUB_RUN_NUMBER')]:
         if type(result.get(key)) is not int or result[key] < 1 or (os.environ.get(environment) and str(result[key]) != os.environ[environment]):
@@ -66,6 +72,8 @@ def verify_result(repo, directory, result):
             raise ValueError('Maintenance inputs differ from the tested build')
     archive = directory / result['archive_filename']
     if (archive.parent.resolve() != directory.resolve() or not archive.name.endswith('-linux-amd64.tar')
+            or (result['schema_version'] == 2 and result['image_tag'] == tag
+                and archive.name != 'univer-community-' + result['publication_version'] + '-linux-amd64.tar')
             or sha256(archive) != result['archive_sha256']
             or sha256(directory / 'pnpm-lock.yaml') != result['lockfile_sha256']
             or not re.fullmatch(r'sha256:[a-f0-9]{64}', result['image_id'])):
@@ -97,7 +105,10 @@ def previous_receipt(api, repository, exclude):
 
 
 def release_notes(result, previous, config):
-    lines = ['基于官方稳定版的社区适配构建，目标平台：**Synology Linux/amd64**。', '',
+    introduction = ('社区版本 **' + result['publication_version'] + '**；官方 Workspace 稳定源码基线 **'
+                    + result['upstream']['tag'] + '**；目标平台：**Synology Linux/amd64**。'
+                    if result['schema_version'] == 2 else '基于官方稳定版的社区适配构建，目标平台：**Synology Linux/amd64**。')
+    lines = [introduction, '',
              '### 本次上游更新', '', '| 组件 | 上一版 → 本次 | 官方更新 |', '| --- | --- | --- |']
     changed = 0
     for spec in config['components']:
@@ -114,7 +125,14 @@ def release_notes(result, previous, config):
             link += ' · [全部差异](https://github.com/' + identity['repository'] + '/compare/' + old['identity']['tag'] + '...' + identity['tag'] + ')'
         lines.append('| ' + spec.get('name', key) + ' | ' + before + ' → ' + identity['tag'] + ' | ' + summary + ' ' + link + ' |')
     if not changed:
-        lines.append('| 维护重打包 | 上游版本不变 | 维护代码或构建流程更新，见本次维护提交。 |')
+        detail = ('改用北京时间日期版本，统一 Release、Docker 标签和离线包命名；附件保留镜像与 SHA256SUMS。'
+                  if result['schema_version'] == 2 and previous and previous['schema_version'] == 1
+                  else '维护代码或构建流程更新，见本次维护提交。')
+        lines.append('| 维护重打包 | 上游版本不变 | ' + detail + ' |')
+    lines += ['', '### 本次组件版本', '', '| 组件 | 官方版本 |', '| --- | --- |']
+    for spec in config['components']:
+        identity = result['components'][spec['id']]['identity']
+        lines.append('| ' + spec.get('name', spec['id']) + ' | [' + identity['tag'] + '](' + identity['html_url'] + ') |')
     lines += ['', '### 社区适配与验证', '',
               '- 开源编辑器、Yjs 协同、ExcelJS/XLSX 转换、单元格图片及 GitLab 登录；Workspace 账号、空间和权限服务。',
               '- 兼容补丁包含选定服务代码的前移植与 SQLite schema V37；不加载商业 SDK。后续官方版本需补丁、类型检查、测试、构建和容器实测全部通过。',
@@ -214,11 +232,16 @@ def allows_latest(api, repository, result):
     if receipt is None:
         # Preserve an unrelated manually managed latest release.
         return False
-    tag = publication_tag(receipt['upstream'], receipt['run_number'])
+    tag = receipt_publication_tag(receipt)
     validate_release_identity(release, tag)
     if (release['draft'] is not False or release['prerelease'] is not False
             or release.get('html_url') != f'https://github.com/{repository}/releases/tag/{tag}'):
         raise ValueError('Latest release is not a completed stable publication')
+    if result['schema_version'] != receipt['schema_version']:
+        return result['schema_version'] == 2
+    if receipt['schema_version'] == 2:
+        receipt_publication_tag(result)
+        return receipt['publication_version'] <= result['publication_version']
     return receipt['run_number'] <= result['run_number']
 
 
@@ -228,7 +251,9 @@ def publish(repo, directory, api):
     archive = verify_result(repo, directory, result)
     verify_sources(api, result['components'])
     target = config['repository']; tag = result['release_tag']
-    display_name = 'workspace-' + result['upstream']['tag']
+    display_name = ('Univer Community ' + result['publication_version']
+                    if result['schema_version'] == 2 else 'workspace-' + result['upstream']['tag'])
+    legacy_migration = result['schema_version'] == 2 and result['image_tag'] != tag
     seal = {'archive_sha256': result['archive_sha256'], 'maintenance_sha': result['maintenance_sha'],
             'fingerprint': result['fingerprint'], 'image_id': result['image_id'], 'run_id': result['run_id']}
     pending = PENDING_PREFIX + json.dumps(seal, sort_keys=True, separators=(',', ':')) + ' -->'
@@ -236,7 +261,10 @@ def publish(repo, directory, api):
     if existing is not None:
         complete = parse_receipt(existing.get('body'))
         if complete:
-            if (complete['archive_sha256'] != result['archive_sha256'] or complete['maintenance_sha'] != result['maintenance_sha']
+            if (receipt_publication_tag(complete) != tag or existing['draft'] is not False or existing['prerelease'] is not False
+                    or existing.get('html_url') != f'https://github.com/{target}/releases/tag/{tag}'
+                    or complete['archive_sha256'] != result['archive_sha256'] or complete['maintenance_sha'] != result['maintenance_sha']
+                    or complete.get('image_id', result['image_id']) != result['image_id']
                     or complete['fingerprint'] != result['fingerprint']):
                 raise ValueError('This immutable release already contains another build')
             print('Already published: ' + existing['html_url']); return
@@ -244,6 +272,8 @@ def publish(repo, directory, api):
             raise ValueError('An unverified public release already uses this tag')
         if existing.get('body') != pending:
             raise ValueError('An existing draft reserves this tag for different verified bytes')
+    if legacy_migration:
+        raise ValueError('A legacy image receipt may only confirm its existing migrated complete release')
     ref_status, reference = api.request('GET', f'/repos/{target}/git/ref/tags/{tag}')
     if ref_status == 200:
         if reference.get('object', {}).get('sha') != result['maintenance_sha'] or reference['object'].get('type') != 'commit':

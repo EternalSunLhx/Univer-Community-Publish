@@ -1,6 +1,6 @@
 services:
   office-univer:
-    # 【必改】替换为所选 Release 的完整固定标签，例如 workspace-vX.Y.Z-build.N。
+    # 【必改】从 Release 正文或导入列表复制真实日期标签：univer-community-YYYYMMDD-HHmm。
     image: ghcr.io/eternalsunlhx/univer-community:REPLACE_WITH_RELEASE_TAG
     container_name: office-univer
     platform: linux/amd64

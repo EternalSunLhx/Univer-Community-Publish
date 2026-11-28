@@ -49,14 +49,16 @@ sudo chmod 700 /volume1/docker/univer-community/data
 
 ### 2. 下载镜像包并记录 Release 信息
 
-Release 手动上传的附件只有两个：离线 `.tar` 镜像包和 `SHA256SUMS` 校验文件；大标题显示为 `workspace-vX.Y.Z`。从同一个 Release 下载这两个文件，放在同一目录。`SHA256SUMS` 只包含该镜像包的一行 SHA-256 校验记录；完整镜像标签、镜像摘要、组件版本和验证结果直接列在 Release 正文。离线包文件名采用：
+发行标识采用**北京时间（UTC+8）的构建日期和时间**，格式为 `YYYYMMDD-HHmm`，例如 `20261128-0830`。Release 标题显示为 `Univer Community 20261128-0830`，实际 Git 标签为 `univer-community-20261128-0830`。时间精确到分钟，用来区分同一天的多次构建，不带构建序号。
+
+手动上传的附件只有两个：离线 `.tar` 镜像包和 `SHA256SUMS` 校验文件。从同一个 Release 下载两个文件，放在同一目录。`SHA256SUMS` 只包含该镜像包的一行 SHA-256；13 个上游组件各自的版本、真实镜像标签、摘要及验证结果直接列在 Release 正文。离线包文件名采用：
 
 ```text
-univer-community-vX.Y.Z-linux-amd64.tar
-# 例如：univer-community-v0.7.1-linux-amd64.tar
+univer-community-YYYYMMDD-HHmm-linux-amd64.tar
+# 例如：univer-community-20261128-0830-linux-amd64.tar
 ```
 
-**tar 文件名和 Release 大标题都没有构建序号。** 同一个 Workspace 版本的依赖更新，可能在不同 Release 中提供同名附件；镜像包和 `SHA256SUMS` 必须来自同一个 Release。请保存该次页面地址和正文中的完整镜像标签，校验通过后再导入。详细日志保留在对应 Actions 运行的工件中。
+**Release 标题、Git 标签和 tar 文件名都没有构建序号。** 新发行使用新的日期时间标识，不覆盖旧附件。上述时间只是格式示例，不是固定下载文件名；请保存实际 Release 页面地址，并确保镜像包和 `SHA256SUMS` 来自同一次发行。详细日志保留在对应 Actions 工件中。
 
 ### 3. 在 Container Manager 导入 tar
 
@@ -65,10 +67,10 @@ univer-community-vX.Y.Z-linux-amd64.tar
 镜像仓库是：
 
 ```text
-ghcr.io/eternalsunlhx/univer-community:workspace-vX.Y.Z-build.N
+ghcr.io/eternalsunlhx/univer-community:univer-community-YYYYMMDD-HHmm
 ```
 
-Docker 内部标签仍保留唯一构建号，用来区分同一个 Workspace 版本的不同依赖组合；标题和文件名简化不会改变内部标签。请从 Release 正文或导入后的镜像列表取得真实标签，不要把大标题 `workspace-vX.Y.Z` 当作镜像标签。目前只发布固定标签，没有浮动 `latest`。
+镜像内部标签与 Git 标签一致，例如 `univer-community-20261128-0830`，导入群晖后也显示这个标签。日期是本项目的发行标识；官方 Workspace、Univer SDK 及其他依赖的版本另列在 Release 正文中。目前只发布固定标签，没有浮动 `latest`。
 
 ### 4. 填写 YAML
 
@@ -77,7 +79,7 @@ Docker 内部标签仍保留唯一构建号，用来区分同一个 Workspace �
 ```yaml
 services:
   office-univer:
-    # 【必改】从 Release 正文或导入镜像列表取得真实标签，仍含 build.N。
+    # 【必改】从 Release 正文或导入列表复制真实日期标签：univer-community-YYYYMMDD-HHmm。
     image: ghcr.io/eternalsunlhx/univer-community:REPLACE_WITH_RELEASE_TAG
     container_name: office-univer
     platform: linux/amd64
@@ -138,7 +140,7 @@ SSH 等价流程如下，文件名按实际下载版本替换：
 cd /volume1/docker/univer-community
 sha256sum -c SHA256SUMS
 # 确认镜像包显示 OK 后，再导入。
-sudo docker image load -i univer-community-v0.7.1-linux-amd64.tar
+sudo docker image load -i univer-community-20261128-0830-linux-amd64.tar
 sudo docker compose -f compose.yaml config --quiet
 sudo docker compose -f compose.yaml up -d --pull never
 sudo docker compose -f compose.yaml ps
@@ -187,6 +189,8 @@ sudo docker compose -f compose.yaml logs --tail=100 office-univer
 | [nodejs/node](https://github.com/nodejs/node) | 服务运行时与镜像基础环境 |
 
 GitHub Actions 每小时检查这些仓库的正式 Release，忽略草稿和预发布。任一组件出现新的稳定版本都会触发候选构建，不只监听 Workspace；同一版本的标签或发布身份被改写时会停止并要求人工核实。所有耦合的 `@univerjs/*` 包使用同一个精确 SDK 版本。
+
+上游版本变化通过验证并正式发布后，会产生带新构建日期时间的发行包。即使官方 Workspace 版本没变，Yjs 或其他组件更新也可产生新的日期发行；13 个上游的实际版本仍逐项列在该 Release 正文中，不由本项目的日期标签替代。
 
 候选版本必须通过兼容补丁、依赖边界、类型检查、测试、生产构建及容器验证，才会发布镜像和 `linux/amd64` 离线镜像包。Release 会按发生变化的组件提供官方更新说明与链接，并列出本次社区适配内容、验证结果及构建身份。发布复用已验证的镜像字节，不重新构建另一份产物。
 
