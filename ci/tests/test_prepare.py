@@ -95,7 +95,9 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(plan['schema_version'], 2)
         self.assertEqual(plan['publication_version'], '20261128-0830')
         self.assertEqual(plan['release_tag'], 'univer-community-20261128-0830')
-        self.assertEqual(plan['image_tag'], plan['release_tag'])
+        self.assertEqual(plan['image'], self.config['image'])
+        self.assertEqual(plan['image_tag'], '20261128-0830')
+        self.assertEqual(plan['offline_image'], 'univer-community:20261128-0830')
         self.assertEqual(plan['patch_sha256'], prepare.digest(self.repo/'patches/workspace-community.patch'))
         self.assertEqual(plan['product_manifest_sha256'], prepare.digest(self.repo/'ci/product-files.json'))
 
@@ -185,8 +187,36 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(json.loads((output/'source-provenance.json').read_text(encoding='utf-8')), result)
         self.assertEqual(json.loads((output/'apps/workspace/package.json').read_text(encoding='utf-8')), {'type': 'module'})
         self.assertFalse((output/'.git').exists())
+        self.assertEqual(result['image_tag'], '20261128-0830')
+        self.assertEqual(result['offline_image'], 'univer-community:20261128-0830')
         checks = [command for command in self.commands if command[:2] == ('git', 'apply')]
         self.assertEqual(len(checks), 2); self.assertIn('--check', checks[0]); self.assertNotIn('--check', checks[1])
+
+    def test_materialize_rejects_missing_foreign_or_mixed_offline_image_alias_before_fetch(self):
+        original = self.plan()
+        cases = [{**original, 'offline_image': 'other:20261128-0830'},
+                 {**original, 'offline_image': 'ghcr.io/eternalsunlhx/univer-community:20261128-0830'},
+                 {**original, 'offline_image': 'univer-community:20261128-0831'},
+                 {**original, 'image_tag': original['release_tag']},
+                 {key: value for key, value in original.items() if key != 'offline_image'}]
+        for plan in cases:
+            with self.subTest(plan=plan):
+                with self.assertRaisesRegex(ValueError, 'publication identity'): self.materialize(plan)
+                self.assertFalse(any('fetch' in command for command in self.commands))
+                self.assertFalse((self.root/'source').exists())
+
+    def test_materialize_retains_old_schema1_and_full_date_schema2_source_read_compatibility(self):
+        current = self.plan()
+        for schema in (1, 2):
+            with self.subTest(schema=schema):
+                plan = {key: value for key, value in current.items() if key != 'offline_image'}
+                if schema == 1:
+                    plan['schema_version'] = 1; plan.pop('publication_version')
+                    plan['release_tag'] = common.publication_tag(plan['upstream'], plan['run_number'])
+                plan['image_tag'] = plan['release_tag']
+                result = self.materialize(plan, self.root/('legacy-source-'+str(schema)))
+                self.assertEqual(result['image_tag'], plan['image_tag'])
+                self.assertNotIn('offline_image', result)
 
     def test_materialize_rejects_forged_source_matrix_publication_identity_and_schema_before_fetch(self):
         original = self.plan()

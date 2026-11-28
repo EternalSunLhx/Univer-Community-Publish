@@ -45,15 +45,18 @@ Release 正文按**发生变化的组件**列出官方更新摘要和原始 Rele
 
 | 项目 | 格式 |
 | --- | --- |
-| Release 标题示例 | `Univer Community 20261128-0830` |
+| Release 标题示例 | `Univer Community 20261128-0834` |
 | 实际 Git 标签 | `univer-community-YYYYMMDD-HHmm` |
-| Docker 镜像内部标签 | `ghcr.io/eternalsunlhx/univer-community:univer-community-YYYYMMDD-HHmm` |
+| 离线 Docker 镜像名称 | `univer-community` |
+| Docker 镜像标签 | `YYYYMMDD-HHmm` |
+| 群晖本地镜像引用 | `univer-community:YYYYMMDD-HHmm` |
+| 可选在线 GHCR 引用 | `ghcr.io/eternalsunlhx/univer-community:YYYYMMDD-HHmm` |
 | 离线镜像附件 | `univer-community-YYYYMMDD-HHmm-linux-amd64.tar` |
 | 校验附件 | `SHA256SUMS`，只含上方 tar 的一行 SHA-256 |
 
-例如，构建时间是北京时间 `20261128-0830`，标签就是 `univer-community-20261128-0830`，tar 文件名为 `univer-community-20261128-0830-linux-amd64.tar`。这只是格式示例，真实时间以实际 Release 为准。13 个官方上游的版本仍逐项保留在正文和构建记录中。请从同一个 Release 下载两个附件，并运行 `sha256sum -c SHA256SUMS`。
+例如，构建时间是北京时间 `20261128-0834`，Git 标签就是 `univer-community-20261128-0834`，tar 文件名为 `univer-community-20261128-0834-linux-amd64.tar`，包内镜像是 `univer-community:20261128-0834`。这只是格式示例，真实时间以实际 Release 为准。13 个官方上游的版本仍逐项保留在正文和构建记录中。请从同一个 Release 下载两个附件，并运行 `sha256sum -c SHA256SUMS`。
 
-Compose 从[README 完整示例](../README.md#4-填写-yaml)或[仓库模板](../deploy/compose.yaml)复制，并填写 Release 正文或导入镜像列表中的真实标签。Release 不另附 YAML、JSON 清单或日志；完整构建来源、锁文件和验证日志保留在对应 Actions 工件中。构建记录可追溯官方组件身份、维护提交、兼容补丁与文件清单摘要、锁文件摘要、基础镜像摘要、实际镜像身份和归档 SHA-256。当前只发布固定镜像标签，没有浮动 `latest`，实际产物以对应 Release 的两个附件为准。
+Compose 从[README 完整示例](../README.md#4-填写-yaml)或[仓库模板](../deploy/compose.yaml)复制，填写正文或导入镜像列表中的真实日期。默认使用本地 `univer-community:日期` 和 `pull_policy: never`，不会自动查询 Docker Hub 或 GHCR。Release 不另附 YAML、JSON 清单或日志；完整构建来源、锁文件和验证日志保留在对应 Actions 工件中。构建记录可追溯官方组件身份、维护提交、兼容补丁与文件清单摘要、锁文件摘要、基础镜像摘要、实际镜像身份和归档 SHA-256。当前只发布固定镜像标签，没有浮动 `latest`，实际产物以对应 Release 的两个附件为准。
 
 包管理器对未选定的依赖保留 24 小时发布年龄策略。准备阶段只对官方版本矩阵明确映射的**直接包名与精确版本**生成排除项，使刚正式发布的上游直接依赖可进入验证；不生成通配排除，也不整体关闭其他新依赖的等待策略。
 

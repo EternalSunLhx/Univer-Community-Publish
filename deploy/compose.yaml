@@ -1,7 +1,8 @@
 services:
   office-univer:
-    # 【必改】从 Release 正文或导入列表复制真实日期标签：univer-community-YYYYMMDD-HHmm。
-    image: ghcr.io/eternalsunlhx/univer-community:REPLACE_WITH_RELEASE_TAG
+    # 【必改】先导入 tar，再填写 Release 正文中的日期标签，例如 20261128-0834。
+    image: univer-community:REPLACE_WITH_DATE_TAG
+    pull_policy: never
     container_name: office-univer
     platform: linux/amd64
     user: "1026:100"

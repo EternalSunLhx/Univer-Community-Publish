@@ -25,14 +25,15 @@ if (!/^\d+\.\d+\.\d+$/.test(sdkVersion ?? '')) throw Error('Plan must select an 
 const version = plan.publication_version;
 const validMinute = /^\d{8}-\d{4}$/.test(version ?? '');
 if (plan.schema_version !== 2 || !validMinute || plan.image !== 'ghcr.io/eternalsunlhx/univer-community'
-  || plan.release_tag !== `univer-community-${version}` || plan.image_tag !== plan.release_tag
+  || plan.release_tag !== `univer-community-${version}` || plan.image_tag !== version
+  || plan.offline_image !== `univer-community:${version}`
   || !/^[0-9a-f]{40}$/.test(plan.maintenance_sha ?? '')) throw Error('Invalid publication image identity.');
-console.log([nodeVersion, sdkVersion, plan.image, plan.image_tag, plan.maintenance_sha].join('\n'));
+console.log([nodeVersion, sdkVersion, plan.image, plan.image_tag, plan.maintenance_sha, plan.offline_image].join('\n'));
 NODE
 )"
 mapfile -t values <<< "$fields"
-[[ ${#values[@]} == 5 ]] || fail 'Invalid plan field count.'
-node_version="${values[0]}"; sdk_version="${values[1]}"; image="${values[2]}:${values[3]}"; image_tag="${values[3]}"; maintenance_sha="${values[4]}"
+[[ ${#values[@]} == 6 ]] || fail 'Invalid plan field count.'
+node_version="${values[0]}"; sdk_version="${values[1]}"; image_tag="${values[3]}"; maintenance_sha="${values[4]}"; image="${values[5]}"
 [[ "$(node -p 'process.versions.node')" == "$node_version" ]] || fail "PATH Node.js must match plan version $node_version."
 [[ "$(pnpm --version)" == 11.24.0 ]] || fail 'Install pnpm 11.24.0 before running the build.'
 [[ "$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).packageManager' "$application/package.json")" == pnpm@11.24.0 ]] || fail 'Unexpected application package manager.'
@@ -79,9 +80,10 @@ image_id="$(docker image inspect --format '{{.Id}}' "$image")"
 printf '%s\n' "$image_id" > "$output/image-id.txt"
 node "$repository/ci/smoke-image.mjs" "$image_id" "$output/smoke-image.json" 2>&1 | tee "$output/smoke-image.log"
 [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$image_id" ]] || fail 'The image tag changed after verification.'
-archive="${image_tag}-linux-amd64.tar"
+archive="univer-community-${image_tag}-linux-amd64.tar"
 docker image save --output "$output/$archive" "$image"
 [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$image_id" ]] || fail 'The image tag changed while saving the verified archive.'
+python3 "$repository/ci/archive_audit.py" "$output/$archive" "$image" "$image_id" "$output/offline-archive-audit.json"
 node --input-type=module - "$output" <<'NODE'
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';

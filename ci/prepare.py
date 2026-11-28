@@ -62,7 +62,8 @@ def create_plan(repo, api, official_tag=None, expected_commit=None, expected_fin
     return {'schema_version': 2, 'publication_version': publication_version, 'upstream': upstream, 'components': components,
             'fingerprint': fingerprint, 'maintenance_sha': maintenance,
             'run_id': run_id, 'run_number': run_number, 'release_tag': release_tag,
-            'repository': config['repository'], 'image': config['image'], 'image_tag': release_tag,
+            'repository': config['repository'], 'image': config['image'], 'image_tag': publication_version,
+            'offline_image': 'univer-community:' + publication_version,
             'platform': config['platform'], 'patch_sha256': digest(patch),
             'product_manifest_sha256': digest(manifest)}
 
@@ -143,8 +144,14 @@ def materialize(repo, plan, output):
     positive(plan.get('run_id')); positive(plan.get('run_number')); checked_sha(plan.get('maintenance_sha'))
     expected_tag = (community_tag(plan.get('publication_version')) if plan['schema_version'] == 2
                     else publication_tag(plan['upstream'], plan['run_number']))
+    if plan['schema_version'] == 2 and 'offline_image' in plan:
+        image_identity_matches = (plan.get('image_tag') == plan['publication_version']
+                                  and plan['offline_image'] == 'univer-community:' + plan['publication_version'])
+    else:
+        image_identity_matches = ('offline_image' not in plan
+                                  and plan.get('image_tag') in (expected_tag, publication_tag(plan['upstream'], plan['run_number'])))
     if (any(plan.get(key) != config[key] for key in ('repository', 'image', 'platform'))
-            or plan.get('release_tag') != expected_tag or plan.get('image_tag') != expected_tag):
+            or plan.get('release_tag') != expected_tag or not image_identity_matches):
         raise ValueError('Build publication identity differs from its configured maintenance inputs.')
     if command('git', 'rev-parse', 'HEAD', cwd=repo) != plan['maintenance_sha']:
         raise ValueError('The build must use the recorded maintenance commit.')

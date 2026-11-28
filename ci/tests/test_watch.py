@@ -329,6 +329,26 @@ Together, we innovate.
         self.assertEqual(self.check()['reason'], 'published')
         self.assertEqual(self.posts(), [])
 
+    def test_v2_short_offline_image_and_raw_date_registry_tag_preserve_published_dedup(self):
+        value = receipt(schema_version=2, publication_version='20261128-0830', release_tag='univer-community-20261128-0830',
+                        image_tag='20261128-0830', offline_image='univer-community:20261128-0830')
+        self.assertEqual(common.validate_receipt(value), value)
+        self.api.releases = [publication(value)]
+        self.assertEqual(self.check()['reason'], 'published')
+        self.assertEqual(self.posts(), [])
+
+    def test_v2_raw_date_image_requires_exact_short_alias_without_mixed_legacy_fields(self):
+        valid = receipt(schema_version=2, publication_version='20261128-0830', release_tag='univer-community-20261128-0830',
+                        image_tag='20261128-0830', offline_image='univer-community:20261128-0830')
+        for invalid in ({key: value for key, value in valid.items() if key != 'offline_image'},
+                        {**valid, 'offline_image': 'other:20261128-0830'},
+                        {**valid, 'offline_image': 'ghcr.io/eternalsunlhx/univer-community:20261128-0830'},
+                        {**valid, 'offline_image': 'univer-community:20261128-0831'},
+                        {**valid, 'image_tag': valid['release_tag']},
+                        {**valid, 'image_tag': common.publication_tag(UP, 5)}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError): common.validate_receipt(invalid)
+
     def test_v2_receipt_rejects_forged_public_version_release_or_migrated_image_tag(self):
         valid = receipt(schema_version=2, publication_version='20261128-0830', release_tag='univer-community-20261128-0830',
                         image_tag=common.publication_tag(UP, 5))

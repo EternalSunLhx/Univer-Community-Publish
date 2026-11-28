@@ -141,7 +141,7 @@ class PublishTests(unittest.TestCase):
         legacy_image = self.result['image_tag']
         tag = common.community_tag(version)
         self.result.update(schema_version=2, publication_version=version, release_tag=tag,
-                           image_tag=legacy_image if migrated else tag)
+                           image_tag=legacy_image if migrated else version)
         archive = self.directory / ('univer-community-' + version + '-linux-amd64.tar')
         original = self.directory / self.result['archive_filename']
         if archive != original:
@@ -149,6 +149,10 @@ class PublishTests(unittest.TestCase):
         self.result['archive_filename'] = archive.name
         if migrated:
             self.result.update(status='complete', image_digest=IMAGE_DIGEST)
+        else:
+            self.result.update(offline_image='univer-community:' + version, offline_archive_audit='PASS')
+            self.write(self.directory/'offline-archive-audit.json', {'status': 'PASS', 'image_id': IMAGE_ID,
+                       'repo_tags': [self.result['offline_image']], 'archive_filename': archive.name})
         self.write_receipts()
 
     def public_record(self, value=None, **changes):
@@ -181,22 +185,49 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.result['upstream']['tag'], 'v0.7.1')
         self.assertEqual(self.verify().name, 'univer-community-20261128-0830-linux-amd64.tar')
         self.assertEqual(self.result['release_tag'], 'univer-community-20261128-0830')
-        self.assertEqual(self.result['image_tag'], 'univer-community-20261128-0830')
+        self.assertEqual(self.result['image_tag'], '20261128-0830')
+        self.assertEqual(self.result['offline_image'], 'univer-community:20261128-0830')
 
     def test_date_build_rejects_nonminute_or_invalid_calendar_versions_before_writes(self):
         self.use_date_version()
         for version in ('v0.1.0', '2026.11.28-083000', '20261128-083000', '20260230-0830', '20261128-2460'):
             with self.subTest(version=version):
                 self.result.update(publication_version=version, release_tag='univer-community-' + version,
-                                   image_tag='univer-community-' + version)
+                                   image_tag=version, offline_image='univer-community:' + version)
                 self.assert_rejected_without_publication()
 
     def test_new_date_version_build_cannot_use_a_legacy_image_or_baseline_archive_name(self):
         self.use_date_version()
         self.result['image_tag'] = common.publication_tag(self.result['upstream'], self.result['run_number'])
         self.assert_rejected_without_publication()
-        self.result['image_tag'] = self.result['release_tag']
+        self.result['image_tag'] = self.result['publication_version']
         self.result['archive_filename'] = 'univer-community-v0.7.1-linux-amd64.tar'
+        self.assert_rejected_without_publication()
+
+    def test_short_offline_image_contract_and_archive_audit_are_required_before_any_writes(self):
+        self.use_date_version()
+        audit_path = self.directory/'offline-archive-audit.json'
+        original = json.loads(audit_path.read_text(encoding='utf-8'))
+        registry_image = self.result['image'] + ':' + self.result['image_tag']
+        for field, value in (('status', 'FAIL'), ('image_id', 'sha256:' + 'f' * 64),
+                             ('repo_tags', [registry_image]), ('repo_tags', [self.result['offline_image'], registry_image]),
+                             ('archive_filename', 'other-linux-amd64.tar')):
+            with self.subTest(field=field, value=value):
+                audit = {**original, field: value}
+                self.write(audit_path, audit)
+                self.assert_rejected_without_publication()
+        audit_path.unlink()
+        self.assert_rejected_without_publication()
+        self.write(audit_path, original)
+        self.result['offline_archive_audit'] = 'FAIL'
+        self.assert_rejected_without_publication()
+
+    def test_short_offline_name_and_raw_registry_date_cannot_be_replaced_by_qualified_aliases(self):
+        self.use_date_version()
+        self.result['offline_image'] = self.result['image'] + ':' + self.result['publication_version']
+        self.assert_rejected_without_publication()
+        self.result['offline_image'] = 'univer-community:' + self.result['publication_version']
+        self.result['image_tag'] = self.result['release_tag']
         self.assert_rejected_without_publication()
 
     def test_migrated_complete_receipt_can_confirm_the_same_old_archive_without_any_writes(self):
@@ -276,7 +307,8 @@ class PublishTests(unittest.TestCase):
         for version, run_number, expected in (('20261128-0829', 100, True), ('20261128-0830', 5, True), ('20261128-0831', 1, False)):
             value = self.complete()
             tag = common.community_tag(version)
-            value.update(publication_version=version, release_tag=tag, image_tag=tag, run_number=run_number)
+            value.update(publication_version=version, release_tag=tag, image_tag=version,
+                         offline_image='univer-community:' + version, run_number=run_number)
             record = self.public_record(value)
             with self.subTest(version=version):
                 self.assertEqual(publish.allows_latest(LatestApi(), self.config['repository'], self.result), expected)
@@ -305,6 +337,7 @@ class PublishTests(unittest.TestCase):
     def test_new_date_version_publishes_its_own_tag_name_and_archive_with_an_older_official_baseline(self):
         self.use_date_version('20261128-0830')
         outer = self
+        docker_calls = []
         class PublishingApi(DraftApi):
             def request(inner, method, path, data=None):
                 if method == 'GET' and path.endswith('/releases/latest'):
@@ -319,11 +352,12 @@ class PublishTests(unittest.TestCase):
         api = PublishingApi(self.config['repository'], self.result['release_tag'])
         def local_run(*args, **kwargs):
             if args[0] == 'git': return self.readonly_run(*args, **kwargs)
+            docker_calls.append(args)
             if args[:3] == ('docker', 'image', 'inspect'):
-                self.assertEqual(args[3], outer.result['image'] + ':univer-community-20261128-0830')
+                self.assertIn(args[3], ('univer-community:20261128-0830', outer.result['image'] + ':20261128-0830'))
                 return json.dumps([{'Id': IMAGE_ID, 'Architecture': 'amd64', 'Os': 'linux',
                                     'RepoDigests': [self.result['image'] + '@' + IMAGE_DIGEST]}])
-            if args[:2] in (('docker', 'load'), ('docker', 'login'), ('docker', 'push')): return ''
+            if args[:2] in (('docker', 'load'), ('docker', 'tag'), ('docker', 'login'), ('docker', 'push')): return ''
             raise AssertionError('Unexpected publication command')
         with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=local_run), \
                 patch.object(publish, 'upload_asset') as upload, patch.object(publish, 'components_snapshot', return_value=self.components):
@@ -336,12 +370,21 @@ class PublishTests(unittest.TestCase):
         receipt = common.parse_receipt(updates[0]['body'])
         self.assertEqual(receipt['upstream']['tag'], 'v0.7.1')
         self.assertEqual(receipt['publication_version'], '20261128-0830')
-        self.assertEqual(receipt['release_tag'], receipt['image_tag'])
+        self.assertEqual(receipt['release_tag'], 'univer-community-20261128-0830')
+        self.assertEqual(receipt['image_tag'], '20261128-0830')
+        self.assertEqual(receipt['offline_image'], 'univer-community:20261128-0830')
         self.assertEqual(receipt['archive_filename'], 'univer-community-20261128-0830-linux-amd64.tar')
         self.assertEqual(upload.call_count, 2)
         human = updates[0]['body'].split(common.RECEIPT_PREFIX)[0]
         self.assertIn('社区版本 **20261128-0830**', human)
         self.assertIn('Workspace 稳定源码基线 **v0.7.1**', human)
+        self.assertIn('`image: univer-community:20261128-0830`', human)
+        self.assertIn('GHCR 在线镜像：`' + self.result['image'] + ':20261128-0830`', human)
+        self.assertEqual(docker_calls[0], ('docker', 'load', '-i', str(self.directory/self.result['archive_filename'])))
+        self.assertEqual(docker_calls[1], ('docker', 'image', 'inspect', 'univer-community:20261128-0830'))
+        self.assertEqual(docker_calls[2], ('docker', 'tag', IMAGE_ID, self.result['image'] + ':20261128-0830'))
+        self.assertEqual(docker_calls[4], ('docker', 'push', self.result['image'] + ':20261128-0830'))
+        self.assertEqual(docker_calls[5], ('docker', 'image', 'inspect', self.result['image'] + ':20261128-0830'))
 
     def test_archive_or_lockfile_checksum_failure_has_no_publication_side_effects(self):
         for key in ('archive_sha256', 'lockfile_sha256'):

@@ -44,7 +44,8 @@ export async function auditDependencies(graphPath, outputPath, sdkVersion) {
 export async function buildMetadata(planPath, output) {
   const plan = await json(planPath);
   if (plan.schema_version !== 2 || !/^\d{8}-\d{4}$/.test(plan.publication_version ?? '')
-    || plan.image !== 'ghcr.io/eternalsunlhx/univer-community' || plan.image_tag !== `univer-community-${plan.publication_version}` || plan.release_tag !== plan.image_tag
+    || plan.image !== 'ghcr.io/eternalsunlhx/univer-community' || plan.image_tag !== plan.publication_version
+    || plan.release_tag !== `univer-community-${plan.publication_version}` || plan.offline_image !== `univer-community:${plan.publication_version}`
     || !/^[0-9a-f]{40}$/.test(plan.maintenance_sha ?? '') || !/^[0-9a-f]{64}$/.test(plan.fingerprint ?? '')) throw new Error('The build plan is missing immutable publication identities.');
   const verification = await json(join(output, 'verification.json'));
   const smoke = await json(join(output, 'smoke-image.json'));
@@ -67,17 +68,21 @@ export async function buildMetadata(planPath, output) {
   try { inspected = JSON.parse(execFileSync('docker', ['image', 'inspect', imageId], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }))[0]; }
   catch { throw new Error('The verified Docker image is no longer available locally.'); }
   if (inspected.Id !== imageId || inspected.Os !== 'linux' || inspected.Architecture !== 'amd64' || inspected.Config?.User !== '1026:100') throw new Error('Docker image identity/platform/user differs from the verified build.');
+  if (!(inspected.RepoTags ?? []).includes(plan.offline_image)) throw new Error('The short offline image reference does not identify the verified image.');
   const archive = `univer-community-${plan.publication_version}-linux-amd64.tar`;
   const archivePath = join(output, archive);
   if ((await stat(archivePath)).size < 1024) throw new Error('The Synology image archive is missing or empty.');
+  const archiveAudit = await json(join(output, 'offline-archive-audit.json'));
+  if (archiveAudit.status !== 'PASS' || archiveAudit.image_id !== imageId || archiveAudit.archive_filename !== archive
+    || JSON.stringify(archiveAudit.repo_tags) !== JSON.stringify([plan.offline_image])) throw new Error('The saved archive has not passed the short-name/date-tag verification.');
   const testsLog = await readFile(join(output, 'tests.log'), 'utf8');
   const testCount = /(?:#|ℹ) tests (\d+)/u.exec(testsLog)?.[1];
-  const result = { ...plan, image_id: imageId, local_image_digest: imageId, local_image_digest_kind: 'docker-image-config',
+  const result = { ...plan, image_id: imageId, local_image_digest: imageId, local_image_digest_kind: 'docker-local-image-id',
     local_repo_digests: inspected.RepoDigests ?? [], base_image: base, archive_filename: archive,
     archive_sha256: await sha256(archivePath), lockfile_sha256: await sha256(join(output, 'pnpm-lock.yaml')),
     platform: 'linux/amd64', runtime_user: '1026:100', tests: 'PASS', ...(testCount ? { tests_count: Number(testCount) } : {}),
     typecheck: 'PASS', production_build: 'PASS', production_dependencies: 'PASS', image_smoke: 'PASS',
-    smoke_checks: smoke.checks, built_at: new Date().toISOString(),
+    smoke_checks: smoke.checks, offline_archive_audit: 'PASS', built_at: new Date().toISOString(),
     artifacts: (await readdir(output, { withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name).sort() };
   await writeFile(join(output, 'build-result.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
   return result;

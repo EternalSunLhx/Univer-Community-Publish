@@ -49,13 +49,13 @@ sudo chmod 700 /volume1/docker/univer-community/data
 
 ### 2. 下载镜像包并记录 Release 信息
 
-发行标识采用**北京时间（UTC+8）的构建日期和时间**，格式为 `YYYYMMDD-HHmm`，例如 `20261128-0830`。Release 标题显示为 `Univer Community 20261128-0830`，实际 Git 标签为 `univer-community-20261128-0830`。时间精确到分钟，用来区分同一天的多次构建，不带构建序号。
+发行标识采用**北京时间（UTC+8）的构建日期和时间**，格式为 `YYYYMMDD-HHmm`，例如 `20261128-0834`。Release 标题显示为 `Univer Community 20261128-0834`，实际 Git 标签为 `univer-community-20261128-0834`。时间精确到分钟，用来区分同一天的多次构建，不带构建序号。
 
 手动上传的附件只有两个：离线 `.tar` 镜像包和 `SHA256SUMS` 校验文件。从同一个 Release 下载两个文件，放在同一目录。`SHA256SUMS` 只包含该镜像包的一行 SHA-256；13 个上游组件各自的版本、真实镜像标签、摘要及验证结果直接列在 Release 正文。离线包文件名采用：
 
 ```text
 univer-community-YYYYMMDD-HHmm-linux-amd64.tar
-# 例如：univer-community-20261128-0830-linux-amd64.tar
+# 例如：univer-community-20261128-0834-linux-amd64.tar
 ```
 
 **Release 标题、Git 标签和 tar 文件名都没有构建序号。** 新发行使用新的日期时间标识，不覆盖旧附件。上述时间只是格式示例，不是固定下载文件名；请保存实际 Release 页面地址，并确保镜像包和 `SHA256SUMS` 来自同一次发行。详细日志保留在对应 Actions 工件中。
@@ -64,13 +64,14 @@ univer-community-YYYYMMDD-HHmm-linux-amd64.tar
 
 打开 **Container Manager → 镜像 → 操作 → 导入 → 从文件添加**，选择下载的 `.tar`。等镜像出现在列表后，核对它的仓库和标签。这里导入的是镜像文件，使用镜像页面的导入入口。[群晖镜像操作说明](https://kb.synology.com/index.php/en-us/DSM/help/ContainerManager/docker_image?version=7)
 
-镜像仓库是：
+导入后，群晖镜像列表中的**名称是 `univer-community`，标签只包含日期时间**，例如 `20261128-0834`。离线部署使用：
 
 ```text
-ghcr.io/eternalsunlhx/univer-community:univer-community-YYYYMMDD-HHmm
+univer-community:YYYYMMDD-HHmm
+# 例如：univer-community:20261128-0834
 ```
 
-镜像内部标签与 Git 标签一致，例如 `univer-community-20261128-0830`，导入群晖后也显示这个标签。日期是本项目的发行标识；官方 Workspace、Univer SDK 及其他依赖的版本另列在 Release 正文中。目前只发布固定标签，没有浮动 `latest`。
+Docker 标签与 Git 标签分开：Docker 是 `名称:日期`，Git 标签保留项目名前缀，例如 `univer-community-20261128-0834`；tar 文件名再加平台后缀。不要把完整 Git 标签或 tar 文件名填入 Docker 标签位置。官方 Workspace、Univer SDK 及其他依赖的版本另列在 Release 正文中。目前只发布固定日期标签，没有浮动 `latest`。
 
 ### 4. 填写 YAML
 
@@ -79,8 +80,9 @@ ghcr.io/eternalsunlhx/univer-community:univer-community-YYYYMMDD-HHmm
 ```yaml
 services:
   office-univer:
-    # 【必改】从 Release 正文或导入列表复制真实日期标签：univer-community-YYYYMMDD-HHmm。
-    image: ghcr.io/eternalsunlhx/univer-community:REPLACE_WITH_RELEASE_TAG
+    # 【必改】先导入 tar，再填写 Release 正文中的日期标签，例如 20261128-0834。
+    image: univer-community:REPLACE_WITH_DATE_TAG
+    pull_policy: never
     container_name: office-univer
     platform: linux/amd64
     # 【按实际确认】与 data 目录的 UID:GID 一致。
@@ -115,7 +117,8 @@ services:
 
 | 值 | 怎么填 |
 | --- | --- |
-| `image` | 离线部署复制镜像内的完整固定标签；在线部署也可使用 Release 记录的完整 `ghcr.io/…/univer-community@sha256:…` 仓库摘要 |
+| `image` | 默认离线使用 `univer-community:日期`，例如 `univer-community:20261128-0834`；日期从同次 Release 正文或导入列表复制 |
+| `pull_policy` | 默认 `never`，必须先导入对应 tar；本地没有镜像时直接报错，不尝试 Docker Hub 或 GHCR |
 | `user` | 与数据目录属主一致，模板为 `1026:100` |
 | `ports` | 左侧是群晖端口，右侧 `18084` 为容器端口 |
 | `POC_PUBLIC_ORIGIN` | 浏览器真正使用的协议、主机名和端口，例如 `https://office.example.test:18443`；示例域名需替换 |
@@ -126,7 +129,9 @@ services:
 | `PASSWORD_AUTH_ENABLED` | `true` 开启本地密码登录；GitLab 调通后可改 `false` |
 | `REGISTRATION_ENABLED` | 控制本地账号注册；关闭后不阻止 GitLab 首次登录创建身份 |
 
-若已离线导入且希望项目启动时完全不尝试拉取，可在支持该设置的 Compose 版本中，于服务下增加 `pull_policy: never`；它要求本地已存在对应的**完整内部标签**，不能把简化后的 tar 文件名当作镜像标签。SSH 可直接使用下方 `--pull never`。仓库摘要用于能够访问 GHCR 的在线部署，离线导入后优先用镜像中保留的完整标签。
+默认 YAML 已设置 `pull_policy: never`，所以必须先导入同次 tar。如果提示找不到镜像，检查镜像列表中是否确有名称 `univer-community` 和填写的日期标签。服务名和容器名仍为 `office-univer`，它们不影响镜像名称。
+
+可选在线部署使用 `ghcr.io/eternalsunlhx/univer-community:YYYYMMDD-HHmm`，同样只用日期作标签。在线模式需把 `image` 改为这个完整地址，并将 `pull_policy` 改为 `missing`；也可以先手动拉取，再保留 `never`。能访问 GHCR 时也可固定 Release 记录的仓库摘要。离线部署无需使用 GHCR 名称或依赖其可访问性。
 
 ### 5. 创建并启动群晖项目
 
@@ -140,7 +145,7 @@ SSH 等价流程如下，文件名按实际下载版本替换：
 cd /volume1/docker/univer-community
 sha256sum -c SHA256SUMS
 # 确认镜像包显示 OK 后，再导入。
-sudo docker image load -i univer-community-20261128-0830-linux-amd64.tar
+sudo docker image load -i univer-community-20261128-0834-linux-amd64.tar
 sudo docker compose -f compose.yaml config --quiet
 sudo docker compose -f compose.yaml up -d --pull never
 sudo docker compose -f compose.yaml ps

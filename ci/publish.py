@@ -50,7 +50,12 @@ def verify_result(repo, directory, result):
     config = load_config(repo)
     validate_components(result['components'], config)
     tag = receipt_publication_tag(result)
-    if result['schema_version'] == 2 and result.get('image_tag') != tag:
+    short_image = 'offline_image' in result
+    if short_image:
+        if (result['schema_version'] != 2 or result.get('image_tag') != result['publication_version']
+                or result['offline_image'] != 'univer-community:' + result['publication_version']):
+            raise ValueError('Offline image name and registry tag differ from the date publication identity')
+    elif result['schema_version'] == 2 and result.get('image_tag') != tag:
         # The already-published migration keeps its verified legacy archive.
         # Such a receipt may confirm an existing release, never create a build.
         validate_receipt(result)
@@ -72,7 +77,7 @@ def verify_result(repo, directory, result):
             raise ValueError('Maintenance inputs differ from the tested build')
     archive = directory / result['archive_filename']
     if (archive.parent.resolve() != directory.resolve() or not archive.name.endswith('-linux-amd64.tar')
-            or (result['schema_version'] == 2 and result['image_tag'] == tag
+            or (result['schema_version'] == 2 and (short_image or result['image_tag'] == tag)
                 and archive.name != 'univer-community-' + result['publication_version'] + '-linux-amd64.tar')
             or sha256(archive) != result['archive_sha256']
             or sha256(directory / 'pnpm-lock.yaml') != result['lockfile_sha256']
@@ -86,6 +91,15 @@ def verify_result(repo, directory, result):
             or smoke.get('image_id') != result['image_id'] or smoke.get('platform') != 'linux/amd64'
             or smoke.get('user') != '1026:100' or smoke.get('persistentMounts') != 0):
         raise ValueError('Full build and runtime checks must pass before publication')
+    if short_image:
+        try:
+            audit = json.loads((directory / 'offline-archive-audit.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            raise ValueError('Offline archive audit is missing or invalid') from None
+        if (result.get('offline_archive_audit') != 'PASS' or not isinstance(audit, dict) or audit.get('status') != 'PASS'
+                or audit.get('image_id') != result['image_id'] or audit.get('repo_tags') != [result['offline_image']]
+                or audit.get('archive_filename') != result['archive_filename']):
+            raise ValueError('Offline archive audit differs from the exact verified short image archive')
     return archive
 
 
@@ -105,6 +119,8 @@ def previous_receipt(api, repository, exclude):
 
 
 def release_notes(result, previous, config):
+    registry_image = result['image'] + ':' + result['image_tag']
+    deployment_image = result.get('offline_image', registry_image)
     introduction = ('社区版本 **' + result['publication_version'] + '**；官方 Workspace 稳定源码基线 **'
                     + result['upstream']['tag'] + '**；目标平台：**Synology Linux/amd64**。'
                     if result['schema_version'] == 2 else '基于官方稳定版的社区适配构建，目标平台：**Synology Linux/amd64**。')
@@ -140,7 +156,10 @@ def release_notes(result, previous, config):
               '- 维护提交：[' + result['maintenance_sha'][:12] + '](https://github.com/' + config['repository'] + '/commit/' + result['maintenance_sha'] + ')；来源与组件清单记录在本页，验证日志见[构建记录](https://github.com/' + config['repository'] + '/actions/runs/' + str(result['run_id']) + ')。', '',
               '### 部署', '',
               '下载本页镜像与 `SHA256SUMS`，执行 `sha256sum -c SHA256SUMS` 和 `docker load -i ' + result['archive_filename'] + '`；再按 [README 的 YAML 示例和群晖部署流程](https://github.com/' + config['repository'] + '#readme) 填写访问地址和 GitLab 应用信息。',
-              '镜像：`' + result['image'] + ':' + result['image_tag'] + '`',
+              '离线导入后部署：`image: ' + deployment_image + '`']
+    if 'offline_image' in result:
+        lines.append('GHCR 在线镜像：`' + registry_image + '`')
+    lines += [
               '镜像摘要：`' + result['image_digest'] + '`；离线包 SHA256：`' + result['archive_sha256'] + '`。', '',
               RECEIPT_PREFIX + json.dumps(result, separators=(',', ':'), ensure_ascii=True) + ' -->']
     return '\n'.join(lines) + '\n'
@@ -253,7 +272,7 @@ def publish(repo, directory, api):
     target = config['repository']; tag = result['release_tag']
     display_name = ('Univer Community ' + result['publication_version']
                     if result['schema_version'] == 2 else 'workspace-' + result['upstream']['tag'])
-    legacy_migration = result['schema_version'] == 2 and result['image_tag'] != tag
+    legacy_migration = result['schema_version'] == 2 and 'offline_image' not in result and result['image_tag'] != tag
     seal = {'archive_sha256': result['archive_sha256'], 'maintenance_sha': result['maintenance_sha'],
             'fingerprint': result['fingerprint'], 'image_id': result['image_id'], 'run_id': result['run_id']}
     pending = PENDING_PREFIX + json.dumps(seal, sort_keys=True, separators=(',', ':')) + ' -->'
@@ -291,12 +310,17 @@ def publish(repo, directory, api):
         validate_release_identity(existing, tag)
     run('docker', 'load', '-i', str(archive))
     image = result['image'] + ':' + result['image_tag']
-    info = json.loads(run('docker', 'image', 'inspect', image))[0]
+    loaded_image = result.get('offline_image', image)
+    info = json.loads(run('docker', 'image', 'inspect', loaded_image))[0]
     if info['Id'] != result['image_id'] or info['Architecture'] != 'amd64' or info['Os'] != 'linux':
         raise ValueError('Loaded image differs from the tested image identity/platform')
+    if 'offline_image' in result:
+        run('docker', 'tag', result['image_id'], image)
     run('docker', 'login', 'ghcr.io', '-u', target.split('/')[0], '--password-stdin', input=api.token)
     run('docker', 'push', image)
     info = json.loads(run('docker', 'image', 'inspect', image))[0]
+    if info['Id'] != result['image_id'] or info['Architecture'] != 'amd64' or info['Os'] != 'linux':
+        raise ValueError('Pushed image differs from the tested image identity/platform')
     digests = [item.split('@', 1)[1] for item in info.get('RepoDigests', []) if item.startswith(result['image'] + '@')]
     if len(digests) != 1 or not re.fullmatch(r'sha256:[a-f0-9]{64}', digests[0]):
         raise ValueError('Registry did not return one exact image digest')

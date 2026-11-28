@@ -338,7 +338,11 @@ def validate_receipt(record):
         raise ValueError('Publication receipt lacks exact image/archive hashes')
     if record['schema_version'] == 2:
         tag = receipt_publication_tag(record)
-        if record.get('image_tag') not in (tag, publication_tag(record['upstream'], record['run_number'])):
+        if 'offline_image' in record:
+            if (record.get('image_tag') != record['publication_version']
+                    or record['offline_image'] != 'univer-community:' + record['publication_version']):
+                raise ValueError('Publication receipt has a mismatched short offline image identity')
+        elif record.get('image_tag') not in (tag, publication_tag(record['upstream'], record['run_number'])):
             raise ValueError('Publication receipt has an unrecognized clean or migrated image tag')
     return record
 
