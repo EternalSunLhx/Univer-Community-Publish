@@ -186,12 +186,70 @@ def component_specs(config):
 
 
 def _release_summary(body, fallback):
-    text = body if isinstance(body, str) else fallback
-    text = re.sub(r'```.*?```', ' ', text, flags=re.S)
-    text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
-    text = re.sub(r'<!--.*?-->', ' ', text, flags=re.S)
-    text = re.sub(r'[#>*_`]', ' ', text)
-    return ' '.join(text.split()[:24]) or fallback
+    def bounded(text):
+        text = ' '.join(text.split()[:24])
+        return text if len(text) <= 400 else text[:399].rstrip() + '…'
+
+    def clean(text):
+        text = re.sub(r'!\[[^\]]*\]\([^)]*\)', '', text)
+        text = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', text)
+        text = re.sub(r'\s+by\s+@[\w.-]+(?:\[bot\])?(?:\s+in\s+.*)?$', '', text)
+        text = re.sub(r'https?://\S+', '', text)
+        text = re.sub(r'^\s*(?:[-*+]|\d+[.)])\s+', '', text)
+        return ' '.join(text.replace('**', '').replace('`', '').split()).strip(' -*:')
+
+    boilerplate = re.compile(r'\b(dear|enthusiasts|thank(?:s|\s+you)?|gratitude|your commitment|your feedback|'
+                             r'join our|dive in|together,? we|we are (?:excited|pleased)|first contribution)\b', re.I)
+    metadata = re.compile(r'^(?:new\s+contributors?|contributors?|acknowledg\w*|full\s+changelog|downloads?|assets)\b', re.I)
+    changes = re.compile(r'\b(feat(?:ure)?s?|fix(?:es|ed)?|correct\w*|resolv\w*|repair\w*|add\w*|support\w*|'
+                         r'expand\w*|enable\w*|improv\w*|security|vulnerab\w*|CVE|perf(?:ormance)?|optim\w*|faster|speed)\b', re.I)
+    dependency = re.compile(r'\b(deps?(?:-dev)?|dependenc\w*|devdependencies|actions/|typescript|eslint|prettier|tsd)\b|@types/', re.I)
+    maintenance = re.compile(r'^(?:chore|build|ci|docs?|tests?|style|refactor)(?:\([^)]*\))?:|'
+                             r'\b(readme|changelog|test matrix|testing workflow)\b', re.I)
+    text = re.sub(r'```.*?```|<!--.*?-->', '', body if isinstance(body, str) else '', flags=re.S)
+    candidates = []; paragraph = []; intro = None; seen_heading = False; ignored = False
+
+    def remember(raw, opening=False):
+        nonlocal intro
+        value = clean(raw)
+        if not value or boilerplate.search(value) or metadata.search(value) or not re.search(r'\w', value):
+            return
+        is_maintenance = bool(dependency.search(value) or maintenance.search(value))
+        rank = 0 if re.search(r'\b(security|vulnerab\w*|CVE)\b', value, re.I) else 3 if is_maintenance else 1 if changes.search(value) else 2
+        if opening and intro is None and rank <= 1:
+            intro = value
+        candidates.append((rank, len(candidates), value))
+
+    def flush():
+        if paragraph:
+            remember(' '.join(paragraph), opening=not seen_heading)
+            paragraph.clear()
+
+    for raw in text.splitlines():
+        heading = re.match(r'^\s*#{1,6}\s+(.+)', raw)
+        if heading:
+            flush(); seen_heading = True
+            ignored = bool(metadata.search(clean(heading.group(1))))
+            continue
+        if ignored:
+            continue
+        if not raw.strip():
+            flush()
+        elif re.match(r'^\s*(?:[-*+]|\d+[.)])\s+', raw):
+            flush(); remember(raw)
+        elif not metadata.search(clean(raw)):
+            paragraph.append(raw.strip())
+    flush()
+    if intro:
+        return bounded(intro)
+    relevant = [item for item in candidates if item[0] < 3] or candidates
+    if not relevant:
+        return bounded(fallback + ' — no specific changes listed; see official release notes.')
+    relevant.sort()
+    prefix = ''
+    if all(item[0] == 3 for item in relevant):
+        prefix = 'Dependency/tooling maintenance: ' if any(dependency.search(item[2]) for item in relevant) else 'Maintenance: '
+    return bounded(prefix + '; '.join(item[2] for item in relevant[:3]))
 
 
 def component_snapshot(api, spec):

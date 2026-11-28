@@ -167,6 +167,58 @@ class WatchTests(unittest.TestCase):
         self.assertLessEqual(len(result['components']['ws']['summary'].split()), 24)
         self.assertEqual(self.posts(), [])
 
+    def test_release_summary_skips_exceljs_greetings_and_contributors_for_real_fixes(self):
+        body = '''## Dear ExcelJS Enthusiasts,
+Your commitment helps our community. Thank you for sharing feedback!
+Together, we innovate.
+## Changelog Highlights:
+* fix: conditional formatting loses number formats by @maintainer in https://github.com/exceljs/exceljs/pull/1
+* Support inline string cells by @contributor in https://github.com/exceljs/exceljs/pull/2
+## New Contributors
+* @new made their first contribution in https://github.com/exceljs/exceljs/pull/2
+**Full Changelog**: https://github.com/exceljs/exceljs/compare/v4.3.0...v4.4.0
+'''
+        summary = common._release_summary(body, 'exceljs 4.4.0')
+        self.assertIn('conditional formatting loses number formats', summary)
+        self.assertIn('inline string cells', summary)
+        self.assertNotIn('commitment', summary); self.assertNotIn('Enthusiasts', summary)
+        self.assertNotIn('first contribution', summary); self.assertNotIn('https://', summary)
+
+    def test_release_summary_prefers_pino_runtime_compatibility_to_dev_dependency_bumps(self):
+        body = '''## What's Changed
+* build(deps-dev): bump typescript from 5.8 to 5.9 by @dependabot[bot] in https://example.invalid/1
+* build(deps-dev): bump tsd from 0.32 to 0.33 by @dependabot[bot] in https://example.invalid/2
+* Update for pino@10 by @maintainer in https://example.invalid/3
+**Full Changelog**: https://example.invalid/compare
+'''
+        summary = common._release_summary(body, 'pino-http 11.0.0')
+        self.assertEqual(summary, 'Update for pino@10')
+
+    def test_release_summary_preserves_meaningful_opening_and_prioritizes_fix_security_performance(self):
+        opening = 'Univer 1.6.2 expands worksheet protection and fixes Excel paste behavior.'
+        self.assertEqual(common._release_summary(opening+'\n\n## Fixes\n- Fix a separate detail.', 'univer'), opening)
+        body = '## Changes\n- chore: refresh release scripts\n- Fix paste selection\n- Security: prevent unauthorized access\n- Improve sorting performance'
+        summary = common._release_summary(body, 'editor')
+        self.assertTrue(summary.startswith('Security: prevent unauthorized access'))
+        self.assertIn('Fix paste selection', summary); self.assertIn('sorting performance', summary)
+        self.assertNotIn('release scripts', summary)
+
+    def test_release_summary_labels_maintenance_and_does_not_invent_features_for_empty_notes(self):
+        summary = common._release_summary('## Updates\n- build(deps-dev): bump eslint from 8 to 9', 'library 1.2.3')
+        self.assertTrue(summary.startswith('Dependency/tooling maintenance:'))
+        self.assertIn('eslint', summary)
+        empty = common._release_summary('## New Contributors\n- @someone\n\n**Full Changelog**: https://example.invalid', 'library 1.2.3')
+        self.assertIn('no specific changes listed', empty)
+        self.assertNotIn('@someone', empty)
+
+    def test_release_summary_has_both_word_and_character_limits_without_changing_fingerprints(self):
+        for body in ('Fix '+'word '*100, '修复'+('长文本'*300), None):
+            with self.subTest(body=str(body)[:20]):
+                summary = common._release_summary(body, 'library 1.2.3')
+                self.assertLessEqual(len(summary.split()), 24); self.assertLessEqual(len(summary), 400)
+                matrix = copy.deepcopy(COMPONENTS); matrix['workspace']['summary'] = summary
+                self.assertEqual(common.components_fingerprint(matrix), FINGERPRINT)
+
     def test_same_component_tag_with_new_release_identity_fails_instead_of_rebuilding(self):
         self.api.releases = [publication()]
         self.api.component_releases['websockets/ws'][0]['id'] = 100
