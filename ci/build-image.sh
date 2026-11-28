@@ -40,8 +40,8 @@ pnpm install --lockfile-only --ignore-scripts 2>&1 | tee "$output/lock-resolutio
 pnpm install --frozen-lockfile 2>&1 | tee "$output/install.log"
 cp -- pnpm-lock.yaml "$output/pnpm-lock.yaml"
 pnpm typecheck 2>&1 | tee "$output/typecheck.log"
-pnpm test 2>&1 | tee "$output/tests.log"
 pnpm build 2>&1 | tee "$output/build.log"
+pnpm test 2>&1 | tee "$output/tests.log"
 node scripts/source-inputs.mjs 2>&1 | tee "$output/source-inputs.log"
 cp -- .verification/source-inputs.json "$output/source-inputs.json"
 pnpm list --prod --depth Infinity --json > "$output/prod-dependency-graph.json"
@@ -76,7 +76,9 @@ image_id="$(docker image inspect --format '{{.Id}}' "$image")"
 printf '%s\n' "$image_id" > "$output/image-id.txt"
 node "$repository/ci/smoke-image.mjs" "$image_id" "$output/smoke-image.json" 2>&1 | tee "$output/smoke-image.log"
 [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$image_id" ]] || fail 'The image tag changed after verification.'
-archive="univer-community-${image_tag}-linux-amd64.tar"
+workspace_version="${image_tag#workspace-}"
+workspace_version="${workspace_version%-build.*}"
+archive="univer-community-${workspace_version}-linux-amd64.tar"
 docker image save --output "$output/$archive" "$image"
 [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$image_id" ]] || fail 'The image tag changed while saving the verified archive.'
 node --input-type=module - "$output" <<'NODE'

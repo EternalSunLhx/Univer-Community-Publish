@@ -96,6 +96,17 @@ def update_dependencies(application, components, config=None):
     if missing:
         raise ValueError('Production dependencies missing an official update monitor: ' + ', '.join(sorted(missing)))
     write_json(manifest_path, manifest)
+    # The recorded official releases are intentionally selected immediately.
+    # Keep the age policy for every other (including transitive) dependency.
+    workspace = application / 'pnpm-workspace.yaml'
+    if workspace.is_file():
+        marker = '# Generated exact official-release exceptions; keep transitive age policy.\n'
+        text = workspace.read_text(encoding='utf-8').split(marker, 1)[0].rstrip() + '\n'
+        if re.search(r'^minimumReleaseAgeExclude:', text, flags=re.M):
+            raise ValueError('Review existing release-age exceptions before generating official pins')
+        text += marker + 'minimumReleaseAgeExclude:\n'
+        text += ''.join('  - ' + json.dumps(name + '@' + version) + '\n' for name, version in sorted(manifest['dependencies'].items()))
+        workspace.write_text(text, encoding='utf-8')
     (application / 'src/shared/sdk-version.ts').write_text(
         '// Generated from the verified official component release.\n'
         + 'export const SDK_VERSION = ' + json.dumps(components['univer']['version']) + ';\n', encoding='utf-8')

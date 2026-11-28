@@ -33,16 +33,29 @@ class NoWritesApi:
 class DraftApi:
     token = 'unused-fixture-token'
 
-    def __init__(self, target, tag, existing_body=None):
+    def __init__(self, target, tag, existing_body=None, *, by_tag_missing=False):
         self.target, self.tag, self.existing_body = target, tag, existing_body
         self.calls = []
+        self.by_tag_missing = by_tag_missing
+        self.listed = []
+        self.fresh = None
+        if by_tag_missing and existing_body is not None:
+            self.listed = [self.record()]
+
+    def record(self):
+        return {'id': 22, 'tag_name': self.tag, 'draft': True, 'prerelease': False, 'body': self.existing_body}
 
     def request(self, method, path, data=None):
         self.calls.append((method, path, data))
         if method == 'GET' and path == f'/repos/{self.target}/releases/tags/{self.tag}':
-            if self.existing_body is None:
+            if self.existing_body is None or self.by_tag_missing:
                 return 404, None
-            return 200, {'id': 22, 'tag_name': self.tag, 'draft': True, 'body': self.existing_body}
+            return 200, self.record()
+        if method == 'GET' and path.startswith(f'/repos/{self.target}/releases?'):
+            page = int(path.rsplit('=', 1)[-1])
+            return 200, self.listed[(page-1)*100:page*100]
+        if method == 'GET' and path == f'/repos/{self.target}/releases/22':
+            return 200, self.fresh if self.fresh is not None else self.record()
         if method == 'GET' and path == f'/repos/{self.target}/git/ref/tags/{self.tag}':
             return 404, None
         if method == 'POST' and path == f'/repos/{self.target}/releases':
@@ -93,7 +106,7 @@ class PublishTests(unittest.TestCase):
                       'persistentMounts': 0, 'checks': SMOKE_CHECKS,
                       'completed_at': '2026-11-28T00:00:00Z', 'elapsed_ms': 1000}
         self.write_receipts()
-        self.environment = patch.object(publish.os, 'environ', {**os.environ, 'GITHUB_RUN_ID': '501', 'GITHUB_RUN_NUMBER': '5', 'GITHUB_SHA': MAINTENANCE})
+        self.environment = patch.object(publish.os, 'environ', {**os.environ, 'GITHUB_RUN_ID': '501', 'GITHUB_RUN_NUMBER': '5', 'GITHUB_SHA': MAINTENANCE, 'GITHUB_STEP_SUMMARY': ''})
         self.environment.start(); self.addCleanup(self.environment.stop)
 
     @staticmethod
@@ -208,6 +221,93 @@ class PublishTests(unittest.TestCase):
                 publish.publish(self.repo, self.directory, api)
         self.assertEqual([call for call in api.calls if call[0] not in ('GET', 'DOCKER_LOAD')], [])
         self.assertEqual(len([call for call in api.calls if call[0] == 'DOCKER_LOAD']), 1)
+
+    def test_by_tag_404_still_finds_pending_draft_and_resumes_same_release_id(self):
+        api = DraftApi(self.config['repository'], self.result['release_tag'], self.pending_body(), by_tag_missing=True)
+        # Keep a full first page to exercise authenticated draft pagination.
+        api.listed = [{'id': index+100, 'tag_name': 'unrelated-'+str(index), 'draft': True} for index in range(100)] + api.listed
+        with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=lambda *args, **kwargs: self.run_until_load(api, *args, **kwargs)):
+            with self.assertRaisesRegex(RuntimeError, 'Fixture stopped'):
+                publish.publish(self.repo, self.directory, api)
+        self.assertEqual([call for call in api.calls if call[0] not in ('GET', 'DOCKER_LOAD')], [])
+        self.assertTrue(any(path.endswith('page=2') for method, path, _ in api.calls if method == 'GET'))
+        self.assertTrue(any(path.endswith('/releases/22') for method, path, _ in api.calls if method == 'GET'))
+
+    def test_ambiguous_draft_or_changed_fresh_release_identity_rejected_before_writes(self):
+        for mode in ('duplicate', 'changed-id', 'changed-tag'):
+            with self.subTest(mode=mode):
+                api = DraftApi(self.config['repository'], self.result['release_tag'], self.pending_body(), by_tag_missing=True)
+                if mode == 'duplicate': api.listed.append({**api.record(), 'id': 23})
+                if mode == 'changed-id': api.fresh = {**api.record(), 'id': 23}
+                if mode == 'changed-tag': api.fresh = {**api.record(), 'tag_name': 'different-build'}
+                with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=self.readonly_run):
+                    with self.assertRaises(ValueError): publish.publish(self.repo, self.directory, api)
+                self.assertTrue(all(method == 'GET' for method, _, _ in api.calls))
+
+    def test_draft_listing_failure_or_unbounded_listing_is_not_treated_as_missing(self):
+        for mode in ('unavailable', 'unbounded'):
+            api = DraftApi(self.config['repository'], self.result['release_tag'])
+            if mode == 'unbounded':
+                api.listed = [{'id': index+100, 'tag_name': 'other-'+str(index)} for index in range(500)]
+            original = api.request
+            def request(method, path, data=None):
+                if mode == 'unavailable' and '/releases?' in path: return 503, None
+                return original(method, path, data)
+            with self.subTest(mode=mode), patch.object(api, 'request', side_effect=request):
+                with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=self.readonly_run):
+                    with self.assertRaises((RuntimeError, ValueError)):
+                        publish.publish(self.repo, self.directory, api)
+            self.assertTrue(all(method == 'GET' for method, _, _ in api.calls))
+
+    def test_latest_eligibility_preserves_a_higher_completed_build_number(self):
+        for previous_number, expected in ((4, True), (5, True), (6, False)):
+            value = self.complete(); value['run_number'] = previous_number
+            tag = common.publication_tag(value['upstream'], previous_number)
+            value.update(release_tag=tag, image_tag=tag)
+            latest = {'id': 23, 'tag_name': tag, 'draft': False, 'prerelease': False,
+                      'html_url': f'https://github.com/{self.config["repository"]}/releases/tag/{tag}',
+                      'body': common.RECEIPT_PREFIX+json.dumps(value)+' -->'}
+            class LatestApi:
+                def request(inner, method, path, data=None):
+                    self.assertEqual(method, 'GET'); self.assertTrue(path.endswith('/releases/latest'))
+                    return 200, latest
+            with self.subTest(previous_number=previous_number):
+                self.assertEqual(publish.allows_latest(LatestApi(), self.config['repository'], self.result), expected)
+
+    def test_reversed_build_completion_publishes_older_build_without_replacing_latest(self):
+        (self.repo/'deploy').mkdir()
+        (self.repo/'deploy/compose.yaml').write_text('image: fixture:REPLACE_WITH_RELEASE_TAG\n', encoding='utf-8')
+        outer = self
+        class PublishingApi(DraftApi):
+            def request(inner, method, path, data=None):
+                if method == 'GET' and path.endswith('/releases/latest'):
+                    newer = outer.complete(); newer['run_number'] = 6
+                    tag = common.publication_tag(newer['upstream'], 6)
+                    newer.update(release_tag=tag, image_tag=tag)
+                    return 200, {'id': 23, 'tag_name': tag, 'draft': False, 'prerelease': False,
+                                 'html_url': f'https://github.com/{inner.target}/releases/tag/{tag}',
+                                 'body': common.RECEIPT_PREFIX+json.dumps(newer)+' -->'}
+                if method == 'GET' and path.endswith('/git/ref/heads/main'):
+                    return 200, {'object': {'sha': MAINTENANCE}}
+                if method == 'PATCH':
+                    inner.calls.append((method, path, data))
+                    return 200, {'id': 22, 'tag_name': inner.tag, 'draft': False,
+                                 'html_url': f'https://github.com/{inner.target}/releases/tag/{inner.tag}'}
+                return super().request(method, path, data)
+        api = PublishingApi(self.config['repository'], self.result['release_tag'])
+        def local_run(*args, **kwargs):
+            if args[0] == 'git': return self.readonly_run(*args, **kwargs)
+            if args[:3] == ('docker', 'image', 'inspect'):
+                return json.dumps([{'Id': IMAGE_ID, 'Architecture': 'amd64', 'Os': 'linux',
+                                    'RepoDigests': [self.result['image']+'@'+IMAGE_DIGEST]}])
+            if args[:2] in (('docker', 'load'), ('docker', 'login'), ('docker', 'push')): return ''
+            raise AssertionError('Unexpected publication command')
+        with patch.object(publish, 'verify_sources'), patch.object(publish, 'run', side_effect=local_run), \
+                patch.object(publish, 'upload_asset'), patch.object(publish, 'components_snapshot', return_value=self.components):
+            publish.publish(self.repo, self.directory, api)
+        updates = [data for method, _, data in api.calls if method == 'PATCH']
+        self.assertEqual(len(updates), 1); self.assertEqual(updates[0]['make_latest'], 'false')
+        self.assertEqual(common.parse_receipt(updates[0]['body'])['run_number'], 5)
 
     def test_draft_for_other_bytes_or_run_is_rejected_without_docker_or_release_writes(self):
         for field, value in [('archive_sha256', 'f' * 64), ('image_id', 'sha256:' + 'f' * 64),

@@ -137,6 +137,20 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(set(changed), set(updated['dependencies']))
         self.assertIn('"9.8.7"', (self.application/'src/shared/sdk-version.ts').read_text(encoding='utf-8'))
 
+    def test_only_exact_verified_production_versions_are_exempted_from_release_age(self):
+        workspace = self.application/'pnpm-workspace.yaml'
+        workspace.write_text('packages:\n  - .\nminimumReleaseAge: 1440\n', encoding='utf-8')
+        prepare.update_dependencies(self.application, self.components, self.config)
+        first = workspace.read_text(encoding='utf-8')
+        self.assertIn('minimumReleaseAge: 1440\n', first)
+        dependencies = json.loads((self.application/'package.json').read_text())['dependencies']
+        entries = [json.loads(line[4:]) for line in first.splitlines() if line.startswith('  - "')]
+        self.assertEqual(set(entries), {name+'@'+version for name, version in dependencies.items()})
+        self.assertNotIn('*', '\n'.join(entries))
+        self.assertNotIn('typescript', '\n'.join(entries))
+        prepare.update_dependencies(self.application, self.components, self.config)
+        self.assertEqual(workspace.read_text(encoding='utf-8'), first)
+
     def test_uncovered_dependency_unmatched_mapping_and_overlapping_owner_do_not_write(self):
         cases = ['uncovered', 'unmatched', 'overlap']
         for case in cases:

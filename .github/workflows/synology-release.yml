@@ -22,6 +22,8 @@ jobs:
     if: github.repository == 'EternalSunLhx/Univer-Community-Publish' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      artifact-id: ${{ steps.evidence.outputs.artifact-id }}
     env:
       COMMUNITY_SOURCE: /tmp/univer-community-source-${{ github.run_id }}
     steps:
@@ -48,10 +50,11 @@ jobs:
       - name: Build, test, audit and smoke the actual container
         run: bash ci/build-image.sh "$COMMUNITY_SOURCE" "$COMMUNITY_SOURCE/source-provenance.json" _work/artifacts
       - name: Retain verification evidence
+        id: evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: synology-tested-${{ github.run_id }}
+          name: synology-tested-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             _work/artifacts/*
             !_work/artifacts/bundle/**
@@ -75,8 +78,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: synology-tested-${{ github.run_id }}
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: _work/artifacts
+          merge-multiple: true
       - name: Publish the same verified image and offline archive
         env:
           GH_TOKEN: ${{ github.token }}

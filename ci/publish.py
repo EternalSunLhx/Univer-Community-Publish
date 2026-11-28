@@ -14,11 +14,11 @@ from urllib.parse import urlencode
 try:
     from .release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
                                 components_fingerprint, components_snapshot, load_config, parse_receipt,
-                                require_json, validate_components, validate_receipt)
+                                publication_tag, require_json, validate_components, validate_receipt)
 except ImportError:
     from release_common import (Api, RECEIPT_PREFIX, _release_snapshot, checked_sha,
                                 components_fingerprint, components_snapshot, load_config, parse_receipt,
-                                require_json, validate_components, validate_receipt)
+                                publication_tag, require_json, validate_components, validate_receipt)
 
 PENDING_PREFIX = '<!-- univer-community-pending:'
 
@@ -163,6 +163,65 @@ def upload_asset(api, repository, release_id, path):
         connection.close()
 
 
+def validate_release_identity(release, tag):
+    if (not isinstance(release, dict) or type(release.get('id')) is not int or release['id'] < 1
+            or release.get('tag_name') != tag or type(release.get('draft')) is not bool
+            or type(release.get('prerelease')) is not bool):
+        raise ValueError('Release lookup returned an unexpected publication identity')
+    return release
+
+
+def discover_release(api, repository, tag):
+    status, release = api.request('GET', f'/repos/{repository}/releases/tags/{tag}')
+    if status == 200:
+        return validate_release_identity(release, tag)
+    if status != 404:
+        raise RuntimeError('Could not inspect the publication tag')
+    # The by-tag endpoint promises published releases. Authenticated listings
+    # also expose drafts, including an interrupted publication's reservation.
+    matches = []
+    for page in range(1, 6):
+        status, releases = api.request('GET', f'/repos/{repository}/releases?per_page=100&page={page}')
+        if status != 200 or not isinstance(releases, list) or len(releases) > 100:
+            raise RuntimeError('Could not inspect pending publication drafts')
+        for candidate in releases:
+            if not isinstance(candidate, dict):
+                raise ValueError('Invalid publication release listing')
+            if candidate.get('tag_name') == tag:
+                matches.append(validate_release_identity(candidate, tag))
+                if len(matches) > 1:
+                    raise ValueError('Multiple releases reserve the same publication tag')
+        if len(releases) < 100:
+            break
+    else:
+        raise ValueError('Publication draft listing exceeded its bounded window')
+    if not matches:
+        return None
+    release_id = matches[0]['id']
+    release = require_json(api, f'/repos/{repository}/releases/{release_id}')
+    if release.get('id') != release_id:
+        raise ValueError('Pending release identity changed after discovery')
+    return validate_release_identity(release, tag)
+
+
+def allows_latest(api, repository, result):
+    status, release = api.request('GET', f'/repos/{repository}/releases/latest')
+    if status == 404:
+        return True
+    if status != 200 or not isinstance(release, dict):
+        raise RuntimeError('Could not inspect the current latest publication')
+    receipt = parse_receipt(release.get('body'))
+    if receipt is None:
+        # Preserve an unrelated manually managed latest release.
+        return False
+    tag = publication_tag(receipt['upstream'], receipt['run_number'])
+    validate_release_identity(release, tag)
+    if (release['draft'] is not False or release['prerelease'] is not False
+            or release.get('html_url') != f'https://github.com/{repository}/releases/tag/{tag}'):
+        raise ValueError('Latest release is not a completed stable publication')
+    return receipt['run_number'] <= result['run_number']
+
+
 def publish(repo, directory, api):
     config = load_config(repo)
     result = json.loads((directory / 'build-result.json').read_text(encoding='utf-8'))
@@ -172,8 +231,8 @@ def publish(repo, directory, api):
     seal = {'archive_sha256': result['archive_sha256'], 'maintenance_sha': result['maintenance_sha'],
             'fingerprint': result['fingerprint'], 'image_id': result['image_id'], 'run_id': result['run_id']}
     pending = PENDING_PREFIX + json.dumps(seal, sort_keys=True, separators=(',', ':')) + ' -->'
-    status, existing = api.request('GET', f'/repos/{target}/releases/tags/{tag}')
-    if status == 200:
+    existing = discover_release(api, target, tag)
+    if existing is not None:
         complete = parse_receipt(existing.get('body'))
         if complete:
             if (complete['archive_sha256'] != result['archive_sha256'] or complete['maintenance_sha'] != result['maintenance_sha']
@@ -184,8 +243,6 @@ def publish(repo, directory, api):
             raise ValueError('An unverified public release already uses this tag')
         if existing.get('body') != pending:
             raise ValueError('An existing draft reserves this tag for different verified bytes')
-    elif status != 404:
-        raise RuntimeError('Could not inspect the publication tag')
     ref_status, reference = api.request('GET', f'/repos/{target}/git/ref/tags/{tag}')
     if ref_status == 200:
         if reference.get('object', {}).get('sha') != result['maintenance_sha'] or reference['object'].get('type') != 'commit':
@@ -194,12 +251,13 @@ def publish(repo, directory, api):
         raise RuntimeError('Could not inspect immutable publication ref')
     # Reserve the unique build identity before the first registry mutation. A
     # rerun may resume these bytes, but may never replace them with another image.
-    if status == 404:
+    if existing is None:
         code, existing = api.request('POST', f'/repos/{target}/releases', {'tag_name': tag,
             'target_commitish': checked_sha(result['maintenance_sha']), 'name': tag, 'draft': True,
             'prerelease': False, 'body': pending})
         if code != 201 or not isinstance(existing, dict):
             raise RuntimeError('Could not reserve the draft publication (HTTP ' + str(code) + ')')
+        validate_release_identity(existing, tag)
     run('docker', 'load', '-i', str(archive))
     image = result['image'] + ':' + result['image_tag']
     info = json.loads(run('docker', 'image', 'inspect', image))[0]
@@ -227,7 +285,8 @@ def publish(repo, directory, api):
         upload_asset(api, target, release_id, path)
     main = require_json(api, f'/repos/{target}/git/ref/heads/main')
     latest = (main.get('object', {}).get('sha') == result['maintenance_sha']
-              and components_fingerprint(components_snapshot(api, config)) == result['fingerprint'])
+              and components_fingerprint(components_snapshot(api, config)) == result['fingerprint']
+              and allows_latest(api, target, result))
     code, release = api.request('PATCH', f'/repos/{target}/releases/{release_id}',
         {'draft': False, 'prerelease': False, 'body': notes, 'make_latest': 'true' if latest else 'false'})
     if code != 200 or release.get('draft') is not False:

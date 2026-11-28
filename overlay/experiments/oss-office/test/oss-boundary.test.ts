@@ -5,9 +5,9 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { builtinModules } from 'node:module';
 import test from 'node:test';
+import { SDK_VERSION } from '../src/shared/sdk-version.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const SDK_VERSION = '1.6.1';
 // The icon renderer and its SVG data publish independently from the engine SDK.
 const INDEPENDENTLY_VERSIONED = new Set(['@univerjs/icons', '@univerjs/icons-svg']);
 const OSS_LICENSES = new Set([
