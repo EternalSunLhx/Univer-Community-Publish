@@ -3,7 +3,7 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { Workbench, parseRoute, routeHref } from './workbench.js';
 import { WorkspaceDialogs } from './workspace-dialogs.js';
-import { canUnlinkGitLab, officeKindFromFilename, OFFICE_FORMATS, type NodeItem, type OfficeKind, type WorkspaceSession } from './workspace-api.js';
+import { canUnlinkGitLab, canUnlinkProvider, officeKindFromFilename, OFFICE_FORMATS, type NodeItem, type OfficeKind, type WorkspaceSession } from './workspace-api.js';
 
 const user = { id: 'alice', username: 'alice', displayName: 'Alice' };
 const session: WorkspaceSession = { authenticated: true, user, passwordAuthEnabled: true, gitlabOAuthEnabled: true,
@@ -47,6 +47,76 @@ test('GitLab-only login keeps the document return path and shows a friendly OAut
   assert.equal(new URL(login.href).pathname, '/api/auth/gitlab/login');
   assert.match(new URL(login.href).searchParams.get('returnTo')!, /document=private/u);
   assert.match(root.textContent!, /GitLab 登录未完成/u);
+});
+
+test('WeCom identity selection shows only its login route and preserves the document return path', async t => {
+  const root = browser(t, '/?document=private&oauthError=WECOM_OAUTH_FAILED');
+  const workbench = new Workbench(root, { fetcher: fetcher(() => json({ ...session, authenticated: false, passwordAuthEnabled: false,
+    identityProvider: 'wecom', wecomOAuthEnabled: true, gitlabOAuthEnabled: true })) });
+  owners.set(root, () => workbench.dispose()); await workbench.start();
+  assert.equal(root.querySelector('.gitlab-button'), null); assert.equal(root.querySelector('form'), null);
+  const login = root.querySelector<HTMLAnchorElement>('.wecom-button')!;
+  assert.equal(new URL(login.href).pathname, '/api/auth/wecom/login');
+  assert.match(new URL(login.href).searchParams.get('returnTo')!, /document=private/u);
+  assert.match(root.textContent!, /企业微信 登录未完成/u);
+});
+
+test('a disabled active WeCom provider never falls back to an inactive GitLab login button', async t => {
+  const root = browser(t);
+  const workbench = new Workbench(root, { fetcher: fetcher(() => json({ ...session, authenticated: false, passwordAuthEnabled: false,
+    identityProvider: 'wecom', wecomOAuthEnabled: false, gitlabOAuthEnabled: true })) });
+  owners.set(root, () => workbench.dispose()); await workbench.start();
+  assert.equal(root.querySelector('.gitlab-button'), null); assert.equal(root.querySelector('.wecom-button'), null);
+});
+
+test('WeCom account controls follow the active provider and cannot unlink its sole enabled identity', async t => {
+  browser(t);
+  const onlyWecom: WorkspaceSession = { ...session, identityProvider: 'wecom', passwordAuthEnabled: false, wecomOAuthEnabled: true,
+    wecomIdentity: { corpId: 'corp', userId: 'member', displayName: '企业成员' },
+    authenticationMethods: { password: true, email: null, externalIdentities: [
+      { provider: 'gitlab', providerUsername: 'old-user' },
+    ] } };
+  assert.equal(canUnlinkProvider(onlyWecom, 'wecom'), false, 'Inactive GitLab credentials are not a fallback.');
+  new WorkspaceDialogs(fetcher(() => { throw new Error('must not unlink'); }), () => {}).account(onlyWecom, () => {});
+  assert.equal(document.querySelector('[data-gitlab]'), null);
+  assert.equal(document.querySelector<HTMLButtonElement>('[data-wecom]')!.disabled, true);
+  assert.equal(new URL(document.querySelector<HTMLAnchorElement>('[data-provider-reauthorize]')!.href).pathname, '/api/auth/wecom/link');
+  assert.match(document.querySelector('.account-provider')!.textContent!, /企业成员/u);
+  assert.equal(canUnlinkProvider({ ...onlyWecom, passwordAuthEnabled: true }, 'wecom'), true);
+});
+
+test('WeCom unlink uses its separate identity field and route when a password fallback exists', async t => {
+  browser(t); const calls: string[] = []; let changed: WorkspaceSession | undefined;
+  const linked: WorkspaceSession = { ...session, identityProvider: 'wecom', wecomOAuthEnabled: true,
+    wecomIdentity: { corpId: 'corp', userId: 'member', displayName: '成员' } };
+  new WorkspaceDialogs(fetcher((path, init) => { calls.push(`${init.method ?? 'GET'} ${path}`); return json(path === '/api/session' ? { ...linked, wecomIdentity: null } : { ok: true }); }), () => {}).account(linked, next => { changed = next; });
+  document.querySelector<HTMLButtonElement>('[data-wecom]')!.click(); await tick();
+  assert.deepEqual(calls, ['DELETE /api/auth/wecom', 'GET /api/session']); assert.equal(changed?.wecomIdentity, null);
+  assert.equal(document.querySelector('dialog'), null);
+});
+
+test('a direct document grant without folder metadata returns to shared files and never reads its team directory', async t => {
+  const root = browser(t, '/?document=direct'); const paths: string[] = []; let disposed = 0;
+  const workbench = new Workbench(root, { fetcher: fetcher((path) => {
+    paths.push(path);
+    if (path === '/api/session') return json(session);
+    if (path === '/api/spaces') return json({ spaces: [personal] });
+    if (path === '/poc/api/documents/direct') return json({ id: 'direct', title: '单独授权文档', kind: 'doc', role: 'viewer', user, schemaVersion: 1, nodeId: 'direct-node', canManage: false, canRename: false });
+    if (path === '/api/nodes/direct-node/sharing') return json({ ownerId: 'other', role: 'viewer', canManage: false, scope: 'team', grants: [], policy: { mode: 'link', role: 'viewer', userIds: [], groupIds: [] } });
+    if (path === '/api/integrations/wecom') return json({ enabled: false });
+    if (path === '/api/shared') return json({ items: [] });
+    assert.fail(`Unexpected directory request: ${path}`);
+  }), mountEditor: () => ({ dispose: () => { disposed++; }, canLeave: () => true }) });
+  owners.set(root, () => workbench.dispose()); await workbench.start();
+  const breadcrumb = root.querySelector<HTMLAnchorElement>('[data-part="breadcrumbs"] a')!, back = root.querySelector<HTMLAnchorElement>('[aria-label="返回文件列表"]')!;
+  assert.equal(breadcrumb.textContent, '共享给我'); assert.equal(new URL(back.href).search, '?view=shared');
+  assert.equal(new URL(breadcrumb.href).search, '?view=shared'); assert.equal(root.querySelector('[data-action="rename-current"]'), null);
+  assert.equal(root.textContent!.includes('设计团队'), false); assert.equal(paths.some(path => path.startsWith('/api/nodes?')), false);
+  root.querySelector<HTMLButtonElement>('[data-action="share-current"]')!.click(); await tick();
+  assert.equal(document.querySelector('[data-sharing-policy]'), null); assert.equal(document.querySelector<HTMLButtonElement>('[data-copy]')!.disabled, false);
+  document.querySelector<HTMLDialogElement>('dialog')!.close(); back.click(); await tick();
+  assert.equal(root.querySelector('.page-heading h1')!.textContent, '共享给我'); assert.ok(paths.includes('/api/shared')); assert.equal(disposed, 1);
+  assert.equal(paths.some(path => path.startsWith('/api/nodes?')), false);
 });
 
 test('the file browser escapes names and follows server capabilities and team trash context', async t => {
@@ -118,6 +188,7 @@ test('GitLab can only be unlinked when another enabled login method exists', t =
   const dialogs = new WorkspaceDialogs(fetcher(() => { throw new Error('must not unlink'); }), () => {});
   dialogs.account(onlyGitLab, () => {});
   assert.equal(document.querySelector<HTMLButtonElement>('[data-gitlab]')!.disabled, true);
+  assert.equal(new URL(document.querySelector<HTMLAnchorElement>('[data-provider-reauthorize]')!.href).pathname, '/api/auth/gitlab/link');
   assert.equal(canUnlinkGitLab({ ...onlyGitLab, passwordAuthEnabled: true }), true);
   assert.equal(canUnlinkGitLab({ ...onlyGitLab, githubOAuthEnabled: true }), true);
 });

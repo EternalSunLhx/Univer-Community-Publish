@@ -106,9 +106,12 @@ export class Workbench {
     this.editor?.dispose(); this.editor = null;
     this.trashBrowser?.dispose(); this.trashBrowser = null;
     const oauthFailure = new URL(location.href).searchParams.has('oauthError');
+    const provider = this.session.identityProvider ?? 'gitlab', providerName = provider === 'wecom' ? '企业微信' : 'GitLab';
+    const providerEnabled = provider === 'wecom' ? this.session.wecomOAuthEnabled : this.session.gitlabOAuthEnabled;
+    const oauthError = `${providerName} 登录未完成，请重试；如仍失败，请联系管理员。`;
     this.root.innerHTML = `<main class="auth-page"><div class="auth-card"><div class="brand-mark large">O</div><h1>OfficeLab</h1><p class="ws-muted">登录后，继续访问你的文件与团队空间。</p>
-      ${this.session.passwordAuthEnabled ? `<form data-auth-form><label class="ws-field">用户名<input class="ws-input" name="username" autocomplete="username" required maxlength="40" autofocus></label>${register ? '<label class="ws-field">显示名称<input class="ws-input" name="displayName" autocomplete="name" maxlength="100"></label>' : ''}<label class="ws-field">密码<input class="ws-input" name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" required maxlength="200"></label><p class="ws-error" data-auth-error ${oauthFailure ? '' : 'hidden'}>${oauthFailure ? 'GitLab 登录未完成，请重试；如仍失败，请联系管理员。' : ''}</p><button class="ws-button primary" type="submit">${register ? '创建账户' : '登录'}</button></form>` : `<p class="ws-error" data-auth-error ${oauthFailure ? '' : 'hidden'}>${oauthFailure ? 'GitLab 登录未完成，请重试。' : ''}</p>`}
-      ${this.session.gitlabOAuthEnabled ? `<div class="auth-divider">${this.session.passwordAuthEnabled ? '<span>或</span>' : ''}</div><a class="ws-button gitlab-button" href="/api/auth/gitlab/login?returnTo=${encodeURIComponent(location.pathname + location.search)}">使用 GitLab 继续</a>` : ''}
+      ${this.session.passwordAuthEnabled ? `<form data-auth-form><label class="ws-field">用户名<input class="ws-input" name="username" autocomplete="username" required maxlength="40" autofocus></label>${register ? '<label class="ws-field">显示名称<input class="ws-input" name="displayName" autocomplete="name" maxlength="100"></label>' : ''}<label class="ws-field">密码<input class="ws-input" name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" required maxlength="200"></label><p class="ws-error" data-auth-error ${oauthFailure ? '' : 'hidden'}>${oauthFailure ? html(oauthError) : ''}</p><button class="ws-button primary" type="submit">${register ? '创建账户' : '登录'}</button></form>` : `<p class="ws-error" data-auth-error ${oauthFailure ? '' : 'hidden'}>${oauthFailure ? html(oauthError) : ''}</p>`}
+      ${providerEnabled ? `<div class="auth-divider">${this.session.passwordAuthEnabled ? '<span>或</span>' : ''}</div><a class="ws-button ${provider}-button" href="/api/auth/${provider}/login?returnTo=${encodeURIComponent(location.pathname + location.search)}">使用 ${providerName} 继续</a>` : ''}
       ${this.session.passwordAuthEnabled ? `<button class="auth-switch" data-auth-switch>${register ? '已有账户？返回登录' : '还没有账户？创建账户'}</button>` : ''}</div></main>`;
     this.root.querySelector('[data-auth-switch]')?.addEventListener('click', () => this.renderLogin(!register));
     this.root.querySelector<HTMLFormElement>('[data-auth-form]')?.addEventListener('submit', async (event) => {
@@ -264,15 +267,18 @@ export class Workbench {
         if (await editor.revalidateAccess?.(access, state) === false) return;
         if (!current()) return;
         const node: NodeItem = access.node ?? { id: access.nodeId ?? route.document, name: access.title, kind: access.kind ?? 'sheet',
-          documentId: route.document, spaceId: access.spaceId ?? this.currentNode?.spaceId ?? '', parentId: access.parentId ?? null,
+          documentId: route.document, spaceId: access.spaceId ?? '', parentId: access.parentId ?? null,
           updatedAt: '', role: access.role, canRename: access.canRename, canManage: access.canManage };
         if (this.currentNode) Object.assign(this.currentNode, node); else this.currentNode = node;
-        this.route.space = node.spaceId;
+        this.route.space = node.spaceId || undefined;
         this.part('document-title').textContent = access.title;
         this.part('document-crumb').textContent = access.title;
         document.title = `${access.title} · OfficeLab`;
         const heading = this.root.querySelector<HTMLElement>('.document-heading')!;
-        heading.querySelector<HTMLAnchorElement>('[aria-label="返回文件列表"]')!.href = routeHref({ space: node.spaceId, ...(node.parentId ? { folder: node.parentId } : {}) });
+        const folderRoute: Route = node.spaceId ? { space: node.spaceId, ...(node.parentId ? { folder: node.parentId } : {}) } : { view: 'shared' };
+        heading.querySelector<HTMLAnchorElement>('[aria-label="返回文件列表"]')!.href = routeHref(folderRoute);
+        const breadcrumb = this.part('breadcrumbs').querySelector<HTMLAnchorElement>('a[data-nav]');
+        if (breadcrumb) { breadcrumb.href = routeHref(folderRoute); breadcrumb.textContent = node.spaceId ? this.spaceName(node.spaceId) : '共享给我'; }
         heading.querySelector('.role-badge')!.textContent = roleLabel(access.role);
         const rename = heading.querySelector<HTMLButtonElement>('[data-action="rename-current"]');
         if (!node.canRename) rename?.remove();
@@ -419,9 +425,9 @@ export class Workbench {
     this.currentNode = bootstrap.node ?? { id: bootstrap.nodeId ?? id, name: bootstrap.title, kind, documentId: id,
       spaceId: bootstrap.spaceId ?? '', parentId: bootstrap.parentId ?? null, updatedAt: '', role: bootstrap.role,
       canRename: bootstrap.canRename, canManage: bootstrap.canManage };
-    this.route = { ...this.route, space: this.currentNode.spaceId };
-    const folderRoute = { space: this.currentNode.spaceId, ...(this.currentNode.parentId ? { folder: this.currentNode.parentId } : {}) };
-    this.part('breadcrumbs').innerHTML = `<a href="${routeHref(folderRoute)}" data-nav>${html(this.spaceName(this.currentNode.spaceId))}</a><span class="crumb-separator">/</span><span data-part="document-crumb">${html(bootstrap.title)}</span>`;
+    this.route = { ...this.route, space: this.currentNode.spaceId || undefined };
+    const folderRoute: Route = this.currentNode.spaceId ? { space: this.currentNode.spaceId, ...(this.currentNode.parentId ? { folder: this.currentNode.parentId } : {}) } : { view: 'shared' };
+    this.part('breadcrumbs').innerHTML = `<a href="${routeHref(folderRoute)}" data-nav>${html(this.currentNode.spaceId ? this.spaceName(this.currentNode.spaceId) : '共享给我')}</a><span class="crumb-separator">/</span><span data-part="document-crumb">${html(bootstrap.title)}</span>`;
     this.part('content').innerHTML = `<section class="document-workspace" data-office-kind="${kind}"><div class="document-heading"><a class="ws-icon-button" href="${routeHref(folderRoute)}" data-nav aria-label="返回文件列表">‹</a><span class="file-icon ${kind}" title="${OFFICE_FORMATS[kind].label}">${symbols[kind]}</span><h1 data-part="document-title">${html(bootstrap.title)}</h1><span class="role-badge">${roleLabel(bootstrap.role)}</span><span class="heading-spacer"></span>${this.currentNode.canRename ? '<button class="ws-button subtle" data-action="rename-current">重命名</button>' : ''}<button class="ws-button" data-action="share-current">分享</button></div><div data-part="editor-host" class="editor-host"></div></section>`;
     document.title = `${bootstrap.title} · OfficeLab`; this.updateNavigation();
     const mount = this.options.mountEditor ?? (async (container, data, changed) => {

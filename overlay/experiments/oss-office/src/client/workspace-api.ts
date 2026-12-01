@@ -4,6 +4,9 @@ export interface WorkspaceSession {
   user?: WorkspaceUser;
   passwordAuthEnabled: boolean;
   gitlabOAuthEnabled: boolean;
+  wecomOAuthEnabled?: boolean;
+  identityProvider?: 'gitlab' | 'wecom';
+  wecomIdentity?: { corpId: string; userId: string; displayName: string } | null;
   githubOAuthEnabled?: boolean;
   googleOAuthEnabled?: boolean;
   discordOAuthEnabled?: boolean;
@@ -31,9 +34,19 @@ export interface NodeItem {
   updatedAt: string; role: string; canRename?: boolean; canDelete?: boolean; canManage?: boolean;
 }
 export interface NodePage { items: NodeItem[]; breadcrumbs: { id: string; name: string }[]; canCreate: boolean }
+export type DocumentShareMode = 'restricted' | 'link' | 'users' | 'groups';
+export type DocumentShareRole = 'viewer' | 'editor';
+export interface DocumentSharingPolicy { mode: DocumentShareMode; role: DocumentShareRole; userIds: string[]; groupIds: string[] }
+export interface DirectorySharingGroup { id: string; fullPath: string }
+export type GitLabSharingGroup = DirectorySharingGroup;
 export interface Sharing {
   ownerId: string; role: string; canManage: boolean;
   grants: { userId: string; username: string; displayName: string; role: 'viewer' | 'editor' }[];
+  scope?: string; baseRole?: string | null; effectiveRole?: string | null;
+  /** Document policy is separate from the legacy folder grant interface. */
+  policy?: DocumentSharingPolicy; users?: WorkspaceUser[]; groups?: DirectorySharingGroup[];
+  groupProvider?: 'gitlab' | 'wecom'; groupsEnabled?: boolean; gitlabGroupsEnabled?: boolean;
+  hasLegacySharing?: boolean;
 }
 export interface DocumentBootstrap {
   id: string; title: string; role: 'viewer' | 'editor'; user: WorkspaceUser; schemaVersion: 1; websocketUrl?: string;
@@ -52,7 +65,12 @@ export async function requestJson<T>(path: string, init: RequestInit = {}, fetch
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { error?: { code?: string; message?: string; field?: string } };
     const code = body.error?.code ?? 'REQUEST_FAILED';
-    const message = response.status === 401 ? '登录已失效，请重新登录。'
+    const message = code === 'GITLAB_REAUTH_REQUIRED' ? 'GitLab 群组授权已失效或缺少 read_api 权限，请重新绑定 GitLab 并完成授权。'
+      : code === 'WECOM_DIRECTORY_UNAVAILABLE' ? '暂时无法读取企业微信部门或标签，请管理员检查应用可见范围和通讯录权限。'
+      : code === 'WECOM_LINK_REQUIRED' ? '请先绑定企业微信，再使用部门或标签分享。'
+      : code === 'WECOM_DIRECTORY_FORBIDDEN' ? '无法读取企业微信部门或标签，请管理员检查应用可见范围和通讯录权限。'
+      : code === 'WECOM_UNAVAILABLE' ? '企业微信通讯录暂时不可用，请稍后重试。'
+      : response.status === 401 ? '登录已失效，请重新登录。'
       : response.status === 403 ? '你没有执行此操作的权限。'
         : body.error?.message ?? `请求失败（${response.status}）`;
     throw new WorkspaceError(response.status, code, message, body.error?.field);
@@ -71,12 +89,17 @@ export function documentUrl(id: string, base = location.href): string {
 }
 
 export function canUnlinkGitLab(session: WorkspaceSession): boolean {
+  return canUnlinkProvider(session, 'gitlab');
+}
+export function canUnlinkProvider(session: WorkspaceSession, provider: 'gitlab' | 'wecom'): boolean {
   const methods = session.authenticationMethods;
   if (!methods) return false;
   const enabled: Record<string, boolean | undefined> = {
-    gitlab: session.gitlabOAuthEnabled, github: session.githubOAuthEnabled,
+    gitlab: session.gitlabOAuthEnabled, wecom: session.wecomOAuthEnabled, github: session.githubOAuthEnabled,
     google: session.googleOAuthEnabled, discord: session.discordOAuthEnabled,
   };
   return Boolean((session.passwordAuthEnabled && methods.password) || (session.emailAuthEnabled && methods.email)
-    || methods.externalIdentities.filter((identity) => enabled[identity.provider]).length > 1);
+    || (provider !== 'wecom' && session.wecomOAuthEnabled && session.wecomIdentity && (!session.identityProvider || session.identityProvider === 'wecom'))
+    || methods.externalIdentities.some(identity => identity.provider !== provider && enabled[identity.provider]
+      && (!session.identityProvider || identity.provider === session.identityProvider)));
 }

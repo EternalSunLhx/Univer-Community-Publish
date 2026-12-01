@@ -55,6 +55,10 @@ export function createCommunityRoutes(options: {
   router.use(async (request, _response, next) => { await authority.principal(request.headers.cookie); next(); });
 
   router.get('/integrations/wecom', (_request, response) => response.json(options.wecom?.publicConfig() ?? { enabled: false }));
+  router.get('/integrations/groups', async (request, response) => {
+    const { user } = await authority.principal(request.headers.cookie);
+    response.json(await catalog.sharing.searchGroups(user.id, request.query.query));
+  });
   router.post('/integrations/wecom/signature', async (request, response) => {
     if (!options.wecom) throw new HttpError(503, 'WECOM_SHARE_DISABLED', '尚未启用企业微信分享。');
     if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)
@@ -115,7 +119,9 @@ export function createCommunityRoutes(options: {
       const result = await catalog.nodes.get(user.id, grant.id);
       items.push(await item(result.node));
     }
-    response.json({ items });
+    const shared = new Map(items.map(value => [value.id, value]));
+    for (const value of await catalog.sharing.listShared(user.id)) shared.set(value.id, value);
+    response.json({ items: [...shared.values()] });
   });
   router.post('/nodes/suggest-name', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);
@@ -204,7 +210,16 @@ export function createCommunityRoutes(options: {
     response.json(await catalog.permissions.searchUsers(user.id, request.query.query));
   });
 
+  async function managedDocument(nodeId: string) {
+    const resource = catalog.database.connection.prepare('SELECT id FROM resources WHERE node_id = ?').get(nodeId) as { id: string } | undefined;
+    if (!resource) throw new HttpError(404, 'NOT_FOUND', '只能设置 Office 文档的分享范围。');
+    const record = await options.store.record(resource.id);
+    if (record.nodeId !== nodeId) throw new HttpError(404, 'NOT_FOUND', '文档不存在或无权访问。');
+  }
   async function sharing(userId: string, nodeId: string) {
+    if (catalog.database.connection.prepare('SELECT 1 FROM resources WHERE node_id = ?').get(nodeId)) {
+      await managedDocument(nodeId); return catalog.sharing.get(userId, nodeId);
+    }
     const node = await catalog.access.resolveNode(userId, nodeId);
     if (!node) throw new HttpError(404, 'NOT_FOUND', 'The node was not found.');
     const row = catalog.database.connection.prepare('SELECT owner_user_id FROM spaces WHERE id = ?').get(node.spaceId) as { owner_user_id: string };
@@ -222,6 +237,10 @@ export function createCommunityRoutes(options: {
   router.put('/nodes/:id/sharing', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);
     const id = identifier(request.params.id);
+    if (request.body && typeof request.body === 'object' && Object.hasOwn(request.body, 'mode')) {
+      await managedDocument(id);
+      response.json(await catalog.sharing.set(user.id, id, request.body)); return;
+    }
     const target = identifier(request.body?.userId);
     if (!request.body || Object.keys(request.body).some((key) => !['userId', 'role'].includes(key))) throw invalid();
     if (request.body.role === null) await catalog.permissions.removeNodeGrant(user.id, id, target);

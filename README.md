@@ -1,8 +1,8 @@
 # Univer Community：群晖开源在线 Office 工作台
 
-面向群晖的开源 Office 工作台维护与发布仓库。基于官方 Workspace 的账号、文件与权限代码，接入 Univer Sheets、Univer Docs 和 PPTist，提供 Excel、Word、PPT 三类文件的新建、编辑、保存以及 `.xlsx`、`.docx`、`.pptx` 导入导出。共用 GitLab 登录、SQLite 用户与空间、分享权限。项目由社区维护，不是 Univer 官方发行版。
+面向群晖的开源 Office 工作台维护与发布仓库。基于官方 Workspace 的账号、文件与权限代码，接入 Univer Sheets、Univer Docs 和 PPTist，提供 Excel、Word、PPT 三类文件的新建、编辑、保存以及 `.xlsx`、`.docx`、`.pptx` 导入导出。共用可配置的登录来源、SQLite 用户与空间、分享权限。项目由社区维护，不是 Univer 官方发行版。
 
-浏览器登录后可管理文件夹、个人空间和团队空间，给同事授予只读或编辑权限，再打开对应的编辑器。账号和权限由本应用管理，不需要接入 FileBrowser，也不需要部署 ONLYOFFICE。旧版镜像仅支持表格；三类编辑器以包含本次适配的新发行版为准。
+浏览器登录后可管理文件夹、个人空间和团队空间，给同事授予只读或编辑权限，再打开对应的编辑器。配置文件通过 `OFFICE_IDENTITY_PROVIDER` 在 GitLab 与企业微信之间选择全站登录及群组来源。账号和文件权限由本应用管理，不需要接入 FileBrowser，也不需要部署 ONLYOFFICE。
 
 ## 与官方项目是什么关系
 
@@ -27,7 +27,7 @@ Word/PPT 采用整份文档的版本校验保存。保存期间继续输入会�
 
 | 功能 | 当前应用范围 |
 | --- | --- |
-| 账号 | 本地账号注册/密码登录、GitLab OAuth、已有账号显式绑定 GitLab |
+| 账号 | 本地账号注册/密码登录；配置选择 GitLab OAuth 或企业微信登录；已有账号显式关联外部身份 |
 | 文件工作台 | 文件夹、个人/团队空间、重命名、文档与文件夹多选移入回收站、恢复、只读/编辑分享权限 |
 | 回收站管理 | 空间所有者可单项或批量永久删除、清空当前空间及设置保留天数；自动清理初始关闭，启用时建议 30 天 |
 | 表格编辑 | 多工作表、文字/数字/公式、常见格式、行列操作、合并、冻结和隐藏 |
@@ -38,6 +38,8 @@ Word/PPT 采用整份文档的版本校验保存。保存期间继续输入会�
 | 文件与图片 | `.xlsx` / `.docx` / `.pptx` 导入/导出；Excel 独有单元格/浮动图片菜单，Word/PPT 使用自身图片入口 |
 | 可选分享 | 配置自建应用后，在企业微信内选择联系人或群分享文件链接，沿用工作台登录和文件权限 |
 
+文档分享可以选择“拿到链接”“指定用户”或“指定群组”，并设置只读／可编辑；也可关闭额外分享，仅保留原有权限。“拿到链接”仍须登录，未登录不能读写文件。团队空间内也可只分享某个 Excel、Word 或 PPT 给空间外的账号，接收者不会因此成为整个团队的成员。GitLab 模式使用 GitLab 群组，企业微信模式使用应用可见的通讯录部门／标签；普通企微群聊仅用于转发链接。成员资格缓存最多 5 分钟，过期验证失败时不授予群组访问；原有空间权限仍有效。详见 [文档分享与权限](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/文档分享与权限)。
+
 具体兼容形态以该版本的适配和验证记录为准。复杂 Office 文件可能包含未支持的对象或出现排版差异；请先用实际文件验证。详见下方[支持边界](#支持边界)。
 
 ## 部署与使用文档
@@ -46,6 +48,8 @@ Word/PPT 采用整份文档的版本校验保存。保存期间继续输入会�
 
 - [群晖部署：目录、完整 YAML、镜像导入、启动与排错](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/群晖部署)
 - [GitLab 登录配置与已有账户绑定](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/GitLab登录配置)
+- [企业微信登录及部门／标签授权](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/企业微信登录配置)
+- [文档分享：登录后链接访问、指定用户和群组](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/文档分享与权限)
 - [企业微信分享配置](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/企业微信分享配置)
 - [回收站管理：永久删除、清空与自动清理](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/回收站管理)
 - [升级、完整备份与回退](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/升级与备份)

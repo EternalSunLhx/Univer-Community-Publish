@@ -29,6 +29,7 @@ import { officeKind } from '../../shared/office-model.js';
 import { CatalogNames, validNodeName } from './document-names.js';
 import { MutationGate } from './mutation-gate.js';
 import { CommunityTrashManagement } from './trash-management.js';
+import { CommunityDocumentSharing } from './sharing.js';
 
 /** Only a new, explicitly owned community database may be opened for writes. No legacy upgrade is attempted. */
 export async function openCommunityCatalog(directory: string, now: () => number = Date.now) {
@@ -57,11 +58,22 @@ export async function openCommunityCatalog(directory: string, now: () => number 
   const identityRepository = new SqliteIdentityRepository(database);
   const accessRepository = new SqliteAccessRepository(database);
   const access = createAccessResolver(accessRepository);
+  const sharing = new CommunityDocumentSharing({ database: database.connection, mutations, now,
+    resolveBase: (userId, resourceId) => accessRepository.readResourceAccess(userId, resourceId) });
   const spaces = mutations.methods(createSpacesModule({ repository: new SqliteSpacesRepository(database), pins: new SqliteSpacePinsRepository(database), access, now }),
     ['setPins', 'resetPins', 'createTeamSpace', 'setStar', 'update']);
   const nodes = mutations.methods(createNodesModule({ repository: new SqliteNodesRepository(database, accessRepository), access, sourceRates: identityRepository, now }), ['create', 'update']);
   const permissionsRepository = new SqlitePermissionsRepository(database, accessRepository);
-  const permissions = mutations.methods(createPermissionsModule({ repository: permissionsRepository, access, now }),
+  const originalPermissions = createPermissionsModule({ repository: permissionsRepository, access, now });
+  const requireLegacySharing = (actorId: string, nodeId: string) => {
+    if (sharing.hasPolicy(nodeId) && accessRepository.readNodeAccess(actorId, nodeId)?.capabilities.share) {
+      throw new HttpError(409, 'SHARING_POLICY_REQUIRED', '此文档已使用新的分享范围设置，请在分享窗口中保存。');
+    }
+  };
+  const permissions = mutations.methods({ ...originalPermissions,
+    upsertNodeGrant: async (...args: Parameters<typeof originalPermissions.upsertNodeGrant>) => { requireLegacySharing(args[0], args[1]); return originalPermissions.upsertNodeGrant(...args); },
+    updateNodeLinkSharing: async (...args: Parameters<typeof originalPermissions.updateNodeLinkSharing>) => { requireLegacySharing(args[0], args[1]); return originalPermissions.updateNodeLinkSharing(...args); },
+  },
     ['upsertTeamMember', 'removeTeamMember', 'upsertNodeGrant', 'removeNodeGrant', 'updateNodeLinkSharing']);
   const blobStore = new LocalBlobStore(join(directory, 'manifest-blobs'));
   const blobRepository = new SqliteBlobsRepository(database, accessRepository);
@@ -72,7 +84,7 @@ export async function openCommunityCatalog(directory: string, now: () => number 
     expireUploads: (at, limit) => blobRepository.expireDue(at, limit) });
   const trash = { ...upstreamTrash,
     list: trashManagement.list.bind(trashManagement), removePermanently: trashManagement.removePermanently.bind(trashManagement) };
-  return { database, identityRepository, access, spaces, nodes, permissions, blobs, trash, trashManagement, names, mutations,
+  return { database, identityRepository, access, spaces, nodes, permissions, blobs, trash, trashManagement, sharing, names, mutations,
     close: async () => { await trashManagement.close(); await mutations.close(); await names.close(); database.close(); } };
 }
 export type CommunityCatalog = Awaited<ReturnType<typeof openCommunityCatalog>>;
@@ -101,14 +113,14 @@ export class LocalOfficeAuthority implements OfficeAuthority {
   }
   async access(id: string, cookie: string, write = false) {
     const user = await this.session(cookie);
-    const resource = await this.catalog.access.resolveResource(user.id, identifier(id));
-    if (!resource || resource.kind !== 'blob' || !resource.capabilities.openContent || (write && !resource.capabilities.editContent)) {
+    const resource = await this.catalog.sharing.resolveResource(user.id, identifier(id));
+    if (!resource || (write && resource.role === 'viewer')) {
       throw new HttpError(403, 'FORBIDDEN', write ? 'This document is read only or unavailable.' : 'This document is unavailable.');
     }
     return {
-      user, role: resource.capabilities.editContent ? 'editor' as const : 'viewer' as const,
-      title: resource.node.name, nodeId: resource.node.id, spaceId: resource.node.spaceId, parentId: resource.node.parentNodeId,
-      canManage: resource.node.capabilities.share, canRename: resource.node.capabilities.rename,
+      user, role: resource.role !== 'viewer' ? 'editor' as const : 'viewer' as const,
+      title: resource.title, nodeId: resource.nodeId, spaceId: resource.spaceId, parentId: resource.parentId,
+      canManage: resource.canManage, canRename: resource.canRename,
     };
   }
   async spaces(cookie: string) {

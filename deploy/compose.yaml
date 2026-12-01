@@ -20,7 +20,10 @@ services:
       PASSWORD_AUTH_ENABLED: "true"
       REGISTRATION_ENABLED: "true"
       OFFICE_SESSION_COOKIE_NAME: office_community_session
-      # 【可选】不用 GitLab 时以下保持空；启用时 issuer、ID、secret 都要填。
+      # 【二选一】gitlab：GitLab 登录和群组；wecom：企微登录和部门/标签。
+      # 初次配置保留本地登录，验证成功后再关闭 PASSWORD_AUTH_ENABLED。
+      OFFICE_IDENTITY_PROVIDER: "gitlab"
+      # 【选择 gitlab 时填写】OAuth 应用需同时勾选 read_user、read_api。
       GITLAB_ISSUER_URL: ""
       GITLAB_CLIENT_ID: ""
       GITLAB_CLIENT_SECRET: ""
@@ -30,5 +33,9 @@ services:
       WECOM_SHARE_ENABLED: "false"
       WECOM_CORP_ID: ""
       WECOM_APP_SECRET: ""
+      # 【选择 wecom 时必填】自建应用 AgentID；登录和分享可复用同一应用。
+      WECOM_AGENT_ID: ""
+      # 留空自动使用 POC_PUBLIC_ORIGIN + /api/auth/wecom/callback。
+      WECOM_CALLBACK_URL: ""
     volumes:
       - /volume1/docker/univer-community/data:/data

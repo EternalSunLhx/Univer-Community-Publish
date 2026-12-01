@@ -13,9 +13,10 @@ class Session extends PresentationSession {
   open() { return this.ready; }
   save() { return this.flush(); }
   snapshot() { return this.readSnapshot(); }
+  exportFile() { return this.exportNative(); }
 }
 
-async function environment(t: test.TestContext, options: { viewer?: boolean; importError?: string } = {}) {
+async function environment(t: test.TestContext, options: { viewer?: boolean; importError?: string; revokeDuringExport?: boolean } = {}) {
   const dom = new JSDOM('<div id="app"></div>', { url: 'http://office.test/' });
   const keys = ['window', 'document', 'location', 'HTMLElement', 'HTMLInputElement', 'Event', 'MessageEvent', 'confirm', 'fetch'];
   const previous = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -25,7 +26,12 @@ async function environment(t: test.TestContext, options: { viewer?: boolean; imp
   const writes: NativeOfficeModel[] = [];
   const bridgeCalls: { type: string; readOnly?: boolean }[] = [];
   let validations = 0;
+  let canRead = true, accessChecks = 0;
   const fetcher = (async (url, init) => {
+    if (String(url) === '/poc/api/documents/presentation') {
+      accessChecks++;
+      return canRead ? reply(bootstrap) : new Response(JSON.stringify({ error: { code: 'FORBIDDEN' } }), { status: 403 });
+    }
     if (String(url).endsWith('/validate-pptx')) { validations++; return reply({ valid: true }); }
     if (init?.method === 'PUT') {
       const input = JSON.parse(String(init.body)); writes.push(input.model);
@@ -52,11 +58,16 @@ async function environment(t: test.TestContext, options: { viewer?: boolean; imp
     queueMicrotask(() => {
       if (request.type === 'load') emit({ id: request.id, type: 'result', snapshot: request.snapshot });
       else if (request.type === 'import') emit({ id: request.id, type: 'result', error: options.importError ?? '无法解析此 PPTX。' });
+      else if (request.type === 'export') {
+        if (options.revokeDuringExport) canRead = false;
+        emit({ id: request.id, type: 'result', bytes: new ArrayBuffer(3) });
+      }
       else emit({ id: request.id, type: 'result', snapshot: server.model.snapshot });
     });
   };
   emit({ type: 'ready' }); await session.open();
-  return { session, emit, writes, bridgeCalls, frame, dom, validations: () => validations };
+  return { session, emit, writes, bridgeCalls, frame, dom, validations: () => validations,
+    revoke: () => { canRead = false; }, accessChecks: () => accessChecks };
 }
 
 test('presentation messages require the current frame, exact origin and token before durable saving', async t => {
@@ -107,4 +118,19 @@ test('the mounted presentation closes its host File menu on iframe pointer and E
   menu.open = true;
   frame.contentDocument!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(menu.open, false);
+});
+
+test('a revoked viewer cannot export a cached unchanged presentation', async t => {
+  const { session, revoke, bridgeCalls, accessChecks } = await environment(t, { viewer: true });
+  revoke();
+  await assert.rejects(session.exportFile(), /权限/u);
+  assert.equal(accessChecks(), 1);
+  assert.equal(bridgeCalls.some(call => call.type === 'export'), false);
+});
+
+test('access revoked during local PPTX conversion prevents the download', async t => {
+  const { session, bridgeCalls, accessChecks } = await environment(t, { revokeDuringExport: true });
+  await assert.rejects(session.exportFile(), /权限/u);
+  assert.equal(bridgeCalls.filter(call => call.type === 'export').length, 1);
+  assert.equal(accessChecks(), 2);
 });

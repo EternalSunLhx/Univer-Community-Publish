@@ -100,10 +100,14 @@ export class PresentationSession extends NativeSession {
     this.notice('已导入 PPTX。请检查字体和排版；复杂动画、SmartArt 等内容不能保证完整保留。');
   }
   protected async exportNative() {
+    // PPTX conversion is local to the frame, so it cannot rely on a save to
+    // authorize an unchanged document. Recheck before and after conversion.
+    await requestJson<DocumentBootstrap>(this.endpoint);
     const current = await this.call('snapshot');
     if (current.snapshot) { this.latest = current.snapshot; this.capture(); await this.flush(); }
     const result = await this.call('export');
     if (!(result.bytes instanceof ArrayBuffer)) throw new Error('PPTX 导出未返回文件内容。');
+    await requestJson<DocumentBootstrap>(this.endpoint);
     downloadBlob(new Blob([result.bytes], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }), `${this.bootstrap.title}.pptx`);
   }
   override setTitle(title: string) {

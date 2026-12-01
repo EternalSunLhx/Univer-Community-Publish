@@ -16,6 +16,7 @@ export async function createCommunityServer(config: ServerConfig, dependencies: 
   try {
     catalog = await openCommunityCatalog(join(config.dataDirectory, 'catalog'), dependencies.now);
     const auth = await createCommunityAuth(catalog, config, dependencies);
+    catalog.sharing.setGroups(auth.wecomIdentity ?? auth.gitlabGroups, config.identityProvider ?? 'gitlab');
     const authority = new LocalOfficeAuthority(catalog, auth.identity);
     let application: Awaited<ReturnType<typeof createPocServer>>;
     const wecom = config.wecomShare ? new WecomSharing(config.wecomShare, config.publicOrigin, dependencies.wecomFetch, dependencies.now) : undefined;

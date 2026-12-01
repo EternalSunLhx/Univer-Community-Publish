@@ -11,7 +11,9 @@ export interface ServerConfig {
   registrationEnabled?: boolean;
   sessionTtlMs?: number;
   sessionCookieName?: string;
+  identityProvider?: 'gitlab' | 'wecom';
   gitlabOAuth?: { issuerUrl: string; clientId: string; clientSecret: string; callbackUrl: string } | null;
+  wecomOAuth?: { corpId: string; agentId: string; appSecret: string; callbackUrl: string } | null;
   wecomShare?: { corpId: string; appSecret: string } | null;
 }
 
@@ -33,29 +35,38 @@ export function loadServerConfig(environment = process.env): ServerConfig {
   const port = Number(environment.POC_PORT ?? '18084');
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw invalid('POC_PORT is invalid.');
   const publicOrigin = origin(environment.POC_PUBLIC_ORIGIN ?? `http://127.0.0.1:${port}`);
+  const identityProvider = environment.OFFICE_IDENTITY_PROVIDER?.trim() || 'gitlab';
+  if (identityProvider !== 'gitlab' && identityProvider !== 'wecom') throw invalid('OFFICE_IDENTITY_PROVIDER must be gitlab or wecom.');
   const clientId = environment.GITLAB_CLIENT_ID?.trim();
   const clientSecret = environment.GITLAB_CLIENT_SECRET?.trim();
-  if (Boolean(clientId) !== Boolean(clientSecret)) throw invalid('GITLAB_CLIENT_ID and GITLAB_CLIENT_SECRET must be configured together.');
+  if (identityProvider === 'gitlab' && Boolean(clientId) !== Boolean(clientSecret)) throw invalid('GITLAB_CLIENT_ID and GITLAB_CLIENT_SECRET must be configured together.');
   const issuerUrl = environment.GITLAB_ISSUER_URL?.trim();
-  if (clientId && !issuerUrl) throw invalid('GITLAB_ISSUER_URL is required when GitLab sign-in is enabled.');
+  if (identityProvider === 'gitlab' && clientId && !issuerUrl) throw invalid('GITLAB_ISSUER_URL is required when GitLab sign-in is enabled.');
   const passwordAuthEnabled = flag(environment.PASSWORD_AUTH_ENABLED, true);
   const sessionCookieName = environment.OFFICE_SESSION_COOKIE_NAME?.trim();
   if (sessionCookieName && !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(sessionCookieName)) throw invalid('OFFICE_SESSION_COOKIE_NAME is invalid.');
-  if (!passwordAuthEnabled && !clientId) throw invalid('Keep password sign-in enabled until GitLab is configured.');
   const wecomEnabled = flag(environment.WECOM_SHARE_ENABLED, false);
   const corpId = environment.WECOM_CORP_ID?.trim(), appSecret = environment.WECOM_APP_SECRET?.trim();
-  if (wecomEnabled && (!corpId || !/^[A-Za-z0-9_-]{2,128}$/u.test(corpId) || !appSecret || appSecret.length > 512)) {
-    throw invalid('WECOM_CORP_ID and WECOM_APP_SECRET are required when WECOM_SHARE_ENABLED=true.');
+  const agentId = environment.WECOM_AGENT_ID?.trim();
+  const wecomLogin = identityProvider === 'wecom';
+  if ((wecomEnabled || wecomLogin) && (!corpId || !/^[A-Za-z0-9_-]{2,128}$/u.test(corpId) || !appSecret || appSecret.length > 512)) {
+    throw invalid('WECOM_CORP_ID and WECOM_APP_SECRET are required for enterprise WeCom login or sharing.');
   }
+  if (wecomLogin && (!agentId || !/^[1-9][0-9]{0,15}$/u.test(agentId))) throw invalid('WECOM_AGENT_ID is required for enterprise WeCom login.');
+  if (!passwordAuthEnabled && !(wecomLogin ? corpId && agentId && appSecret : clientId && clientSecret)) throw invalid('Keep password sign-in enabled until the selected identity provider is configured.');
   return {
     host: environment.POC_HOST ?? '127.0.0.1', port,
     dataDirectory: resolve(environment.POC_DATA_DIR ?? '.data/oss-community'), publicOrigin,
-    passwordAuthEnabled, registrationEnabled: flag(environment.REGISTRATION_ENABLED, true),
+    identityProvider, passwordAuthEnabled, registrationEnabled: flag(environment.REGISTRATION_ENABLED, true),
     wecomShare: wecomEnabled ? { corpId: corpId!, appSecret: appSecret! } : null,
     ...(sessionCookieName ? { sessionCookieName } : {}),
-    gitlabOAuth: clientId && clientSecret ? {
+    gitlabOAuth: identityProvider === 'gitlab' && clientId && clientSecret ? {
       issuerUrl: origin(issuerUrl!),
       clientId, clientSecret, callbackUrl: environment.GITLAB_CALLBACK_URL?.trim() || `${publicOrigin}/api/auth/gitlab/callback`,
+    } : null,
+    wecomOAuth: wecomLogin ? {
+      corpId: corpId!, agentId: agentId!, appSecret: appSecret!,
+      callbackUrl: environment.WECOM_CALLBACK_URL?.trim() || `${publicOrigin}/api/auth/wecom/callback`,
     } : null,
     ...(environment.POC_PUBLIC_DIRECTORY ? { staticDirectory: resolve(environment.POC_PUBLIC_DIRECTORY) } : {}),
   };
