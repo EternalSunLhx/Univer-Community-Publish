@@ -21,12 +21,12 @@ export class MutationGate {
   }
 
   /** Upstream routers call these module methods directly, so protect them at composition. */
-  methods<T extends object>(module: T, keys: readonly (keyof T)[]): T {
+  methods<T extends object>(module: T, keys: readonly (keyof T)[], admit?: (key: keyof T, args: readonly unknown[]) => void): T {
     const result = { ...module };
     for (const key of keys) {
       const method = module[key];
       if (typeof method !== 'function') throw new Error(`Missing lifecycle method: ${String(key)}`);
-      Reflect.set(result, key, (...args: unknown[]) => this.run(() => Reflect.apply(method, module, args)));
+      Reflect.set(result, key, (...args: unknown[]) => this.run(() => { admit?.(key, args); return Reflect.apply(method, module, args); }));
     }
     return result;
   }

@@ -4,6 +4,8 @@
 
 浏览器登录后可管理文件夹、个人空间和团队空间，给同事授予只读或编辑权限，再打开对应的编辑器。配置文件通过 `OFFICE_IDENTITY_PROVIDER` 在 GitLab 与企业微信之间选择全站登录及群组来源。账号和文件权限由本应用管理，不需要接入 FileBrowser，也不需要部署 ONLYOFFICE。
 
+从 GitLab 切换到企业微信后，若首次企微登录进入了一个新的空账号，可以在个人设置中选择“关联原 GitLab 账号”：验证原 GitLab 身份、核对双方账号后显式确认，之后企微登录进入原账号，沿用原文件和团队权限。需要保留原 GitLab 的 issuer、Application ID 和 Secret；新账号已有业务数据或授权时会阻止迁移，不自动合并或删除内容。详细步骤见 [企业微信登录配置](https://github.com/EternalSunLhx/Univer-Community-Publish/wiki/企业微信登录配置)。
+
 ## 与官方项目是什么关系
 
 | 部分 | 本项目使用方式 |

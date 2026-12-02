@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AccessRole, ResourceAccess } from '../../../../../apps/workspace/server/src/modules/access/index.js';
 import { HttpError, identifier, invalid } from '../errors.js';
 import type { MutationGate } from './mutation-gate.js';
+import { assertActiveAccount } from './account-status.js';
 
 export type DocumentShareMode = 'restricted' | 'link' | 'users' | 'groups';
 export type DocumentShareRole = 'viewer' | 'editor';
@@ -64,11 +65,13 @@ export class CommunityDocumentSharing {
     }
   }
   async searchGroups(userId: string, query: unknown = '') {
+    assertActiveAccount(this.options.database, userId);
     if (typeof query !== 'string' || query.length > 100) throw invalid('群组搜索文字不能超过 100 个字符。');
     const provider = this.groups, kind = this.groupProvider;
     if (!provider) throw new HttpError(503, 'GROUPS_UNAVAILABLE', '尚未启用群组授权，请先配置并重新登录。');
     const issuer = provider.issuer, needle = query.trim().toLowerCase();
     const candidates = await this.memberships(provider, userId);
+    assertActiveAccount(this.options.database, userId);
     if (this.groups !== provider || this.groups.issuer !== issuer || this.groupProvider !== kind) throw new HttpError(409, 'SHARING_CONTEXT_CHANGED', '群组来源已变化，请刷新后重试。');
     const groups = [...new Map(candidates.filter(group => !needle || group.id.toLowerCase().includes(needle) || group.fullPath.toLowerCase().includes(needle))
       .map(group => [group.id, { id: group.id, fullPath: group.fullPath }])).values()].slice(0, MAX_TARGETS);
@@ -115,6 +118,7 @@ export class CommunityDocumentSharing {
   }
 
   async resolveResource(userId: string, resourceId: string, remember = true): Promise<SharedDocumentAccess | null> {
+    assertActiveAccount(this.options.database, userId);
     resourceId = identifier(resourceId);
     const document = this.document(resourceId, true); if (!document) return null;
     const policy = this.policy(document.node_id);
@@ -127,6 +131,7 @@ export class CommunityDocumentSharing {
     // Group lookup may await I/O. Re-read both the document and policy after it; no stale share
     // decision may survive a completed local revoke, move to another Space, or trash operation.
     const base = this.base(userId, document);
+    assertActiveAccount(this.options.database, userId);
     const current = this.document(resourceId, true), currentPolicy = current && this.policy(current.node_id);
     if (!current) return null;
     if (policy?.revision !== currentPolicy?.revision || policy?.space_id !== currentPolicy?.space_id
@@ -164,6 +169,7 @@ export class CommunityDocumentSharing {
   }
 
   async set(userId: string, nodeId: string, input: unknown) {
+    assertActiveAccount(this.options.database, userId);
     nodeId = identifier(nodeId);
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
     const value = input as Record<string, unknown>;
@@ -187,6 +193,7 @@ export class CommunityDocumentSharing {
       groups = groupIds.map(id => { const group = candidates.get(id); if (!group) throw invalid('只能选择当前账号可验证的群组。'); return group; });
     }
     return this.options.mutations.run(async () => {
+      assertActiveAccount(this.options.database, userId);
       const document = this.document(nodeId); if (!document) throw notFound();
       const base = this.base(userId, document);
       if (!this.manages(document, base?.node.role ?? null)) throw new HttpError(403, 'FORBIDDEN', '只有文档所属空间的所有者或团队管理员可修改分享。');
@@ -194,7 +201,10 @@ export class CommunityDocumentSharing {
         || value.mode === 'groups' && (this.groups !== provider || this.groups?.issuer !== issuer || this.groupProvider !== providerKind)) {
         throw new HttpError(409, 'SHARING_CONTEXT_CHANGED', '文档或群组来源已变化，请刷新分享设置后重试。');
       }
-      for (const target of userIds) if (!this.options.database.prepare("SELECT 1 FROM users WHERE id = ? AND kind = 'human'").get(target)) throw invalid('分享账号不存在。');
+      for (const target of userIds) {
+        assertActiveAccount(this.options.database, target, true);
+        if (!this.options.database.prepare("SELECT 1 FROM users WHERE id = ? AND kind = 'human'").get(target)) throw invalid('分享账号不存在。');
+      }
       const db = this.options.database;
       db.exec('BEGIN IMMEDIATE');
       try {
@@ -215,6 +225,7 @@ export class CommunityDocumentSharing {
   }
 
   async listShared(userId: string) {
+    assertActiveAccount(this.options.database, userId);
     let memberships: ShareGroup[] = [];
     if (this.groups) { try { memberships = await this.memberships(this.groups, userId); } catch { /* Group failure never grants cached document access. */ } }
     const groupIds = [...new Set(memberships.map(group => group.id))];

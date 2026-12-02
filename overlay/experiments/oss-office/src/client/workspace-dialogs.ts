@@ -1,6 +1,6 @@
 import { canUnlinkProvider, documentUrl, escapeHtml as html, jsonBody, requestJson, roleLabel, WorkspaceError,
   type DocumentShareMode, type DocumentShareRole, type DocumentSharingPolicy, type DirectorySharingGroup,
-  type NodeItem, type Sharing, type SpaceItem, type WorkspaceSession, type WorkspaceUser } from './workspace-api.js';
+  type AccountMigrationState, type NodeItem, type Sharing, type SpaceItem, type WorkspaceSession, type WorkspaceUser } from './workspace-api.js';
 import { WecomShareClient, type WecomSharing } from './wecom-share.js';
 
 export function createDialog(title: string, body: string): HTMLDialogElement {
@@ -297,14 +297,62 @@ export class WorkspaceDialogs {
     const linked = provider === 'wecom' && session.wecomIdentity ? { providerUsername: session.wecomIdentity.displayName || session.wecomIdentity.userId }
       : session.authenticationMethods?.externalIdentities.find((identity) => identity.provider === provider);
     const canUnlink = canUnlinkProvider(session, provider);
+    const migrationDisabled = session.gitlabAccountLinkError ?? '管理员需保留 GITLAB_ISSUER_URL / GITLAB_CLIENT_ID / GITLAB_CLIENT_SECRET 配置，才能验证原 GitLab 身份。';
+    const migration = provider === 'wecom' ? `<div class="account-provider" data-account-migration><h3>找回原 OfficeLab 账号</h3><p>如果你曾用 GitLab 登录 OfficeLab，可先验证原 GitLab 身份，再确认将企业微信登录关联到原账号，找回原来的文件、团队和访问权限。</p><p class="ws-muted">这是切换回原账号；不会把原 GitLab 身份或文件搬到当前新账号，也不会自动合并或删除账号数据。无需先解绑企业微信。</p>${session.gitlabAccountLinkEnabled && session.wecomIdentity ? '<a class="ws-button" data-account-migration-start href="/api/auth/account-migration/gitlab/start?returnTo=%2Fhome">关联原GitLab账号</a>' : `<p class="ws-muted">${!session.wecomIdentity ? '请先绑定企业微信，再关联原 GitLab 账号。' : html(migrationDisabled)}</p>`}</div>` : '';
     const dialog = createDialog('个人设置', `<div class="profile-summary"><span class="avatar large">${html(user.displayName.slice(0, 1))}</span><div><h3>${html(user.displayName)}</h3><p class="ws-muted">@${html(user.username)}</p></div></div>
       <dl class="profile-details"><dt>用户 ID</dt><dd>${html(user.id)}</dd></dl>
-      ${providerEnabled ? `<div class="account-provider"><h3>${providerName}</h3><p>${linked ? `已绑定 @${html(linked.providerUsername)}` : `绑定后可使用${providerName}登录当前 OfficeLab 账户，不会自动合并其他账户。`}</p><button class="ws-button" data-${provider} ${linked && !canUnlink ? 'disabled' : ''}>${linked ? `解绑${providerName}` : `绑定${providerName}`}</button>${linked ? ` <a class="ws-button subtle" data-provider-reauthorize href="/api/auth/${provider}/link?returnTo=${html(encodeURIComponent(location.pathname + location.search))}">重新授权</a>` : ''}${linked && !canUnlink ? `<p class="ws-muted">${providerName}是当前唯一可用的登录方式，不能解绑。</p>` : ''}</div>` : ''}<p class="ws-error" data-error hidden></p>`);
+      ${providerEnabled ? `<div class="account-provider"><h3>${providerName}</h3><p>${linked ? `已绑定 @${html(linked.providerUsername)}` : `绑定后可使用${providerName}登录当前 OfficeLab 账户，不会自动合并其他账户。`}</p><button class="ws-button" data-${provider} ${linked && !canUnlink ? 'disabled' : ''}>${linked ? `解绑${providerName}` : `绑定${providerName}`}</button>${linked ? ` <a class="ws-button subtle" data-provider-reauthorize href="/api/auth/${provider}/link?returnTo=${html(encodeURIComponent(location.pathname + location.search))}">重新授权</a>` : ''}${linked && !canUnlink ? `<p class="ws-muted">${providerName}是当前唯一可用的登录方式，不能解绑。</p>` : ''}</div>` : ''}${migration}<p class="ws-error" data-error hidden></p>`);
     dialog.querySelector(`[data-${provider}]`)?.addEventListener('click', async () => {
       if (!linked) { location.assign(`/api/auth/${provider}/link?returnTo=${encodeURIComponent(location.pathname + location.search)}`); return; }
       try { await this.request(`/api/auth/${provider}`, { method: 'DELETE' }); changed(await this.request<WorkspaceSession>('/api/session')); this.notify(`${providerName}已解绑。`); dialog.close(); }
       catch (error) { dialogError(dialog, error); }
     });
+  }
+
+  async accountMigration(session: WorkspaceSession, migrated: () => Promise<void>, failed = false) {
+    const dialog = createDialog('关联原GitLab账号', '<p class="ws-muted" role="status">正在读取账号确认信息…</p>');
+    const body = dialog.querySelector<HTMLElement>('[data-dialog-body]')!;
+    const start = '<a class="ws-button" data-account-migration-start href="/api/auth/account-migration/gitlab/start?returnTo=%2Fhome">重新验证原 GitLab 身份</a>';
+    const disabled = session.gitlabAccountLinkError ?? '管理员需保留 GITLAB_ISSUER_URL / GITLAB_CLIENT_ID / GITLAB_CLIENT_SECRET 配置，才能验证原 GitLab 身份。';
+    try {
+      if (session.identityProvider !== 'wecom' || !session.wecomIdentity) {
+        body.innerHTML = '<p class="ws-error">请先使用已绑定的企业微信身份登录，再关联原 GitLab 账号。</p>'; return;
+      }
+      const state = await this.request<AccountMigrationState>('/api/auth/account-migration');
+      if (!dialog.isConnected) return;
+      if (!session.gitlabAccountLinkEnabled || !state.enabled) { body.innerHTML = `<p class="ws-muted">${html(disabled)}</p>`; return; }
+      const review = state.review;
+      if (!review || state.status === 'idle') {
+        body.innerHTML = `<p class="${failed || state.error || state.status === 'blocked' ? 'ws-error' : 'ws-muted'}">${html(state.error?.message ?? (failed ? '原 GitLab 身份验证未完成，请重试；如仍失败，请联系管理员。' : state.status === 'blocked' ? '账号状态暂不满足关联条件，请联系管理员。' : '没有待确认的账号关联，确认信息可能已过期。请重新验证原 GitLab 身份。'))}</p><div class="dialog-footer">${start}</div>`; return;
+      }
+      const alreadyLinked = review.source.id === review.target.id;
+      const blocked = state.status === 'blocked' || (!alreadyLinked && !review.sourceEmpty) || review.blockers.length > 0;
+      const expired = () => !Number.isFinite(review.expiresAt) || review.expiresAt <= Date.now();
+      const summary = (title: string, user: WorkspaceUser) => `<section class="migration-account"><h3>${title}</h3><dl class="profile-details"><dt>显示名称</dt><dd>${html(user.displayName)}</dd><dt>用户名</dt><dd>@${html(user.username)}</dd><dt>用户 ID</dt><dd>${html(user.id)}</dd></dl></section>`;
+      body.innerHTML = `<p>已验证原 GitLab 身份。请核对两个 OfficeLab 账号，确认后才会切换登录关联。</p><div class="migration-accounts">${summary('当前企业微信登录的账号', review.source)}${summary('将找回的原 GitLab 账号', review.target)}</div><p>${alreadyLinked ? '当前账号已是原 GitLab 对应的 OfficeLab 账号。确认后保留现有企业微信登录关联，无需迁移数据。' : '企业微信登录将关联到原 GitLab 对应的 OfficeLab 账号。之后使用企业微信登录该原账号，保留原账号的全部文件、团队和访问权限。'}</p><p class="ws-muted">当前新账号不会与原账号合并，原 GitLab 身份不会转移到新账号，旧数据不会自动删除。无需先解绑任何登录方式。</p>${blocked ? `<div class="migration-blockers" role="alert"><p>暂时无法关联。${!alreadyLinked && !review.sourceEmpty ? '当前新账号已有内容或关联记录，不能自动切换或合并；请联系管理员处理。' : '账号状态暂不满足关联条件。'}</p>${review.blockers.length ? `<ul>${review.blockers.map(blocker => `<li>${html(blocker)}</li>`).join('')}</ul>` : ''}</div>` : ''}<p class="ws-error" data-migration-expired ${expired() ? '' : 'hidden'}>确认信息已过期，请重新验证原 GitLab 身份。</p><div data-migration-retry ${blocked || expired() ? '' : 'hidden'}>${start}</div><p class="ws-error" data-error hidden></p><div class="dialog-footer"><button type="button" class="ws-button" data-cancel>取消</button><button type="button" class="ws-button primary" data-confirm-account-migration ${blocked || expired() ? 'disabled' : ''}>${alreadyLinked ? '确认保留现有关联' : '确认找回并切换到原账号'}</button></div>`;
+      const confirm = body.querySelector<HTMLButtonElement>('[data-confirm-account-migration]')!;
+      body.querySelector('[data-cancel]')!.addEventListener('click', () => dialog.close());
+      let submitting = false, confirmed = false;
+      const timer = setTimeout(() => {
+        confirm.disabled = true;
+        body.querySelector<HTMLElement>('[data-migration-expired]')!.hidden = false;
+        body.querySelector<HTMLElement>('[data-migration-retry]')!.hidden = false;
+      }, Math.min(Math.max(review.expiresAt - Date.now(), 0), 2_147_483_647));
+      dialog.addEventListener('close', () => clearTimeout(timer));
+      confirm.addEventListener('click', () => {
+        if (submitting || confirmed || blocked || expired()) return;
+        submitting = true; confirm.disabled = true; confirm.setAttribute('aria-busy', 'true');
+        body.querySelector<HTMLElement>('[data-error]')!.hidden = true;
+        void this.request<{ migrated: boolean; alreadyLinked?: boolean; user: WorkspaceUser }>('/api/auth/account-migration/confirm', { method: 'POST', ...jsonBody({ reviewId: review.id }) })
+          .then(async result => {
+            if (!result.migrated && !result.alreadyLinked) throw new Error('账号关联尚未完成，请刷新后重试。');
+            confirmed = true; dialog.close(); await migrated();
+          }).catch((error: unknown) => { if (dialog.isConnected) dialogError(dialog, error); })
+          .finally(() => { submitting = false; confirm.disabled = confirmed || blocked || expired(); confirm.removeAttribute('aria-busy'); });
+      });
+    } catch (error) {
+      if (dialog.isConnected) body.innerHTML = `<p class="ws-error">${html(error instanceof Error ? error.message : '无法读取账号确认信息，请稍后重试。')}</p>`;
+    }
   }
 
   async team(space: SpaceItem) {

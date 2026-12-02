@@ -11,8 +11,10 @@ import { HttpError } from '../errors.js';
 import type { CommunityCatalog } from './catalog.js';
 import { GitLabGroups, type GitLabGroupCredential } from './gitlab-groups.js';
 import { createWecomIdentity } from './wecom-identity.js';
+import { createAccountMigration } from './account-migration.js';
+import { assertActiveAccount } from './account-status.js';
 
-export interface AuthTestDependencies { gitlabOAuthProvider?: GitLabOAuthProvider; gitlabFetch?: typeof fetch; wecomIdentityFetch?: typeof fetch; oauthStateSecret?: string; now?: () => number }
+export interface AuthTestDependencies { gitlabOAuthProvider?: GitLabOAuthProvider; gitlabFetch?: typeof fetch; wecomIdentityFetch?: typeof fetch; accountMigrationProvider?: GitLabOAuthProvider; oauthStateSecret?: string; now?: () => number }
 const NONCE_PAYLOAD = JSON.stringify({ purpose: 'community-gitlab-state', version: 1 });
 function oauthFailure() { return new ApplicationError('GITLAB_OAUTH_FAILED', 400, 'GitLab sign-in was not completed. Start sign-in again.'); }
 function stateHash(state: string) { return createHash('sha256').update(`community-gitlab-state\0${state}`).digest('hex'); }
@@ -55,9 +57,12 @@ export async function createCommunityAuth(catalog: CommunityCatalog, config: Ser
   });
   await identity.initialize();
   const wecomIdentity = selectedWecom ? createWecomIdentity({ catalog, identity, config, now, fetcher: dependencies.wecomIdentityFetch }) : null;
+  const accountMigration = createAccountMigration({ catalog, identity, config, now, gitlabFetch: dependencies.gitlabFetch, provider: dependencies.accountMigrationProvider });
   const sessionView = (view: Awaited<ReturnType<typeof identity.getSession>>) => ({
     ...(wecomIdentity ? wecomIdentity.decorateSession(view) : view),
     identityProvider: config.identityProvider ?? 'gitlab', wecomOAuthEnabled: Boolean(wecomIdentity),
+    gitlabAccountLinkEnabled: accountMigration.publicEnabled,
+    ...(config.gitlabAccountLinkError ? { gitlabAccountLinkError: config.gitlabAccountLinkError } : {}),
   });
   const router = Router();
   const secure = new URL(config.publicOrigin).protocol === 'https:';
@@ -66,6 +71,7 @@ export async function createCommunityAuth(catalog: CommunityCatalog, config: Ser
   async function requireBrowser(cookie: string | undefined) {
     const principal = await identity.requireInteractiveSession(cookie);
     if (!personInBrowser(principal)) throw new HttpError(403, 'FORBIDDEN', 'Use an interactive human account.');
+    assertActiveAccount(catalog.database.connection, principal.user.id);
     return principal;
   }
   router.get('/session', async (request, response) => {
@@ -85,6 +91,9 @@ export async function createCommunityAuth(catalog: CommunityCatalog, config: Ser
   for (const path of ['/auth/password/logout', '/auth/logout']) router.post(path, async (request, response) => {
     await identity.logout(request.headers.cookie); response.clearCookie(identity.cookieName, cookieOptions); response.status(204).end();
   });
+  // The migration callback reuses the registered GitLab URL, but accepts only
+  // its own one-time state and an authenticated, still-bound WeCom session.
+  router.use(accountMigration.router);
   if (selectedWecom) router.use('/auth/gitlab', (_request, response) => {
     response.status(404).json({ error: { code: 'PROVIDER_DISABLED', message: 'GitLab sign-in is not enabled for this deployment.' } });
   });
@@ -126,5 +135,5 @@ export async function createCommunityAuth(catalog: CommunityCatalog, config: Ser
   });
   router.delete('/auth/gitlab', async (request, response) => { const principal = await requireBrowser(request.headers.cookie); const result = await identity.unlinkGitLab(request.headers.cookie); gitlabGroups?.removeUser(principal.user.id); response.json(result); });
   if (wecomIdentity) router.use(wecomIdentity.router);
-  return { identity, router, gitlabGroups, wecomIdentity };
+  return { identity, router, gitlabGroups, wecomIdentity, accountMigration };
 }

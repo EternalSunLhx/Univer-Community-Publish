@@ -30,6 +30,7 @@ import { CatalogNames, validNodeName } from './document-names.js';
 import { MutationGate } from './mutation-gate.js';
 import { CommunityTrashManagement } from './trash-management.js';
 import { CommunityDocumentSharing } from './sharing.js';
+import { assertActiveAccount, assertOperationActor } from './account-status.js';
 
 /** Only a new, explicitly owned community database may be opened for writes. No legacy upgrade is attempted. */
 export async function openCommunityCatalog(directory: string, now: () => number = Date.now) {
@@ -54,6 +55,7 @@ export async function openCommunityCatalog(directory: string, now: () => number 
   }
   const database = new SqliteDatabase(filename);
   const mutations = new MutationGate();
+  const admitActor = (_key: unknown, args: readonly unknown[]) => assertOperationActor(database.connection, args[0]);
   const names = new CatalogNames(database.connection);
   const identityRepository = new SqliteIdentityRepository(database);
   const accessRepository = new SqliteAccessRepository(database);
@@ -61,8 +63,8 @@ export async function openCommunityCatalog(directory: string, now: () => number 
   const sharing = new CommunityDocumentSharing({ database: database.connection, mutations, now,
     resolveBase: (userId, resourceId) => accessRepository.readResourceAccess(userId, resourceId) });
   const spaces = mutations.methods(createSpacesModule({ repository: new SqliteSpacesRepository(database), pins: new SqliteSpacePinsRepository(database), access, now }),
-    ['setPins', 'resetPins', 'createTeamSpace', 'setStar', 'update']);
-  const nodes = mutations.methods(createNodesModule({ repository: new SqliteNodesRepository(database, accessRepository), access, sourceRates: identityRepository, now }), ['create', 'update']);
+    ['setPins', 'resetPins', 'createTeamSpace', 'setStar', 'update'], admitActor);
+  const nodes = mutations.methods(createNodesModule({ repository: new SqliteNodesRepository(database, accessRepository), access, sourceRates: identityRepository, now }), ['create', 'update'], admitActor);
   const permissionsRepository = new SqlitePermissionsRepository(database, accessRepository);
   const originalPermissions = createPermissionsModule({ repository: permissionsRepository, access, now });
   const requireLegacySharing = (actorId: string, nodeId: string) => {
@@ -74,12 +76,15 @@ export async function openCommunityCatalog(directory: string, now: () => number 
     upsertNodeGrant: async (...args: Parameters<typeof originalPermissions.upsertNodeGrant>) => { requireLegacySharing(args[0], args[1]); return originalPermissions.upsertNodeGrant(...args); },
     updateNodeLinkSharing: async (...args: Parameters<typeof originalPermissions.updateNodeLinkSharing>) => { requireLegacySharing(args[0], args[1]); return originalPermissions.updateNodeLinkSharing(...args); },
   },
-    ['upsertTeamMember', 'removeTeamMember', 'upsertNodeGrant', 'removeNodeGrant', 'updateNodeLinkSharing']);
+    ['upsertTeamMember', 'removeTeamMember', 'upsertNodeGrant', 'removeNodeGrant', 'updateNodeLinkSharing'], (key, args) => {
+      admitActor(key, args);
+      if ((key === 'upsertTeamMember' || key === 'upsertNodeGrant') && typeof args[2] === 'string') assertActiveAccount(database.connection, args[2], true);
+    });
   const blobStore = new LocalBlobStore(join(directory, 'manifest-blobs'));
   const blobRepository = new SqliteBlobsRepository(database, accessRepository);
-  const blobs = createBlobsModule({ repository: blobRepository, access, store: blobStore, now });
+  const blobs = mutations.methods(createBlobsModule({ repository: blobRepository, access, store: blobStore, now }), ['createUpload', 'upload', 'complete'], admitActor);
   const upstreamTrash = mutations.methods(createTrashModule({ repository: new SqliteTrashRepository(database, accessRepository), access, now }),
-    ['trashNode', 'trashNodeOnce', 'restore', 'removePermanently']);
+    ['trashNode', 'trashNodeOnce', 'restore', 'removePermanently'], admitActor);
   const trashManagement = new CommunityTrashManagement({ database: database.connection, access, trash: upstreamTrash, mutations, blobs: blobStore, now,
     expireUploads: (at, limit) => blobRepository.expireDue(at, limit) });
   const trash = { ...upstreamTrash,
@@ -101,6 +106,7 @@ export class LocalOfficeAuthority implements OfficeAuthority {
     try {
       const principal = await this.identity.requireInteractiveSession(cookie);
       if (!personInBrowser(principal)) throw new HttpError(403, 'FORBIDDEN', 'Use an interactive human account.');
+      assertActiveAccount(this.catalog.database.connection, principal.user.id);
       return principal;
     } catch (error) {
       if (error instanceof ApplicationError && [401, 403].includes(error.status)) throw new HttpError(error.status, error.code, error.status === 401 ? 'Sign in to the community workspace first.' : 'Use an interactive human account.');

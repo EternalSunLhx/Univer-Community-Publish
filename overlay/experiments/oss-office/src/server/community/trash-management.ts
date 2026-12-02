@@ -7,6 +7,7 @@ import { HttpError, invalid } from '../errors.js';
 import type { MutationGate } from './mutation-gate.js';
 import type { BatchItemResult, BatchMutationResult } from '../../shared/batch-operation.js';
 import { batchFailure, batchResult, nodeAncestors } from './batch-deletion.js';
+import { assertActiveAccount } from './account-status.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 export const DEFAULT_TRASH_RETENTION_DAYS = 30;
@@ -34,6 +35,7 @@ export class CommunityTrashManagement {
   }
 
   private async space(userId: string, spaceId: string, manage = false) {
+    assertActiveAccount(this.options.database, userId);
     const space = await this.options.access.resolveSpace(userId, spaceId);
     if (!space || !space.capabilities.viewTrash) throw new HttpError(404, 'NOT_FOUND', '回收站不存在或无权访问。');
     if (manage && space.ownerUserId !== userId) throw new HttpError(403, 'FORBIDDEN', '只有空间所有者可以永久删除文件和设置回收站策略。');

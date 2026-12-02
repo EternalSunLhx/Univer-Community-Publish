@@ -4,6 +4,8 @@ export interface WorkspaceSession {
   user?: WorkspaceUser;
   passwordAuthEnabled: boolean;
   gitlabOAuthEnabled: boolean;
+  gitlabAccountLinkEnabled?: boolean;
+  gitlabAccountLinkError?: string;
   wecomOAuthEnabled?: boolean;
   identityProvider?: 'gitlab' | 'wecom';
   wecomIdentity?: { corpId: string; userId: string; displayName: string } | null;
@@ -12,6 +14,21 @@ export interface WorkspaceSession {
   discordOAuthEnabled?: boolean;
   emailAuthEnabled?: boolean;
   authenticationMethods?: { password: boolean; email: string | null; externalIdentities: { provider: string; providerUsername: string }[] };
+}
+export interface AccountMigrationReview {
+  id: string;
+  source: WorkspaceUser;
+  target: WorkspaceUser;
+  sourceEmpty: boolean;
+  blockers: string[];
+  expiresAt: number;
+  alreadyLinked?: boolean;
+}
+export interface AccountMigrationState {
+  enabled: boolean;
+  status: 'idle' | 'review' | 'blocked';
+  review?: AccountMigrationReview;
+  error?: { code: string; message: string };
 }
 export interface SpaceItem { id: string; name: string; type?: 'personal' | 'team'; role?: string; canCreate: boolean }
 export type OfficeKind = 'sheet' | 'doc' | 'slide';

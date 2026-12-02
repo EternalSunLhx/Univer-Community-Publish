@@ -13,6 +13,9 @@ export interface ServerConfig {
   sessionCookieName?: string;
   identityProvider?: 'gitlab' | 'wecom';
   gitlabOAuth?: { issuerUrl: string; clientId: string; clientSecret: string; callbackUrl: string } | null;
+  /** Authenticated account recovery only; never enables an inactive login provider. */
+  gitlabAccountLink?: { issuerUrl: string; clientId: string; clientSecret: string; callbackUrl: string } | null;
+  gitlabAccountLinkError?: string;
   wecomOAuth?: { corpId: string; agentId: string; appSecret: string; callbackUrl: string } | null;
   wecomShare?: { corpId: string; appSecret: string } | null;
 }
@@ -54,6 +57,21 @@ export function loadServerConfig(environment = process.env): ServerConfig {
   }
   if (wecomLogin && (!agentId || !/^[1-9][0-9]{0,15}$/u.test(agentId))) throw invalid('WECOM_AGENT_ID is required for enterprise WeCom login.');
   if (!passwordAuthEnabled && !(wecomLogin ? corpId && agentId && appSecret : clientId && clientSecret)) throw invalid('Keep password sign-in enabled until the selected identity provider is configured.');
+  let gitlabAccountLink: ServerConfig['gitlabAccountLink'] = null, gitlabAccountLinkError: string | undefined;
+  if (wecomLogin && issuerUrl && clientId && clientSecret) {
+    try {
+      const issuer = new URL(origin(issuerUrl));
+      const callback = new URL(environment.GITLAB_CALLBACK_URL?.trim() || `${publicOrigin}/api/auth/gitlab/callback`);
+      const local = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      if (issuer.protocol !== 'https:' && !(issuer.protocol === 'http:' && local(issuer))) throw new Error();
+      if (callback.origin !== publicOrigin || callback.pathname !== '/api/auth/gitlab/callback' || callback.username || callback.password || callback.search || callback.hash
+        || callback.protocol !== 'https:' && !(callback.protocol === 'http:' && local(callback))) throw new Error();
+      gitlabAccountLink = { issuerUrl: issuer.origin, clientId, clientSecret, callbackUrl: callback.href };
+    } catch {
+      // An obsolete secondary callback must not take the active WeCom login offline.
+      gitlabAccountLinkError = '原 GitLab 配置不可用于账号关联：请检查 HTTPS 地址，并将 GITLAB_CALLBACK_URL 与当前 OfficeLab 入口保持一致，路径为 /api/auth/gitlab/callback。';
+    }
+  }
   return {
     host: environment.POC_HOST ?? '127.0.0.1', port,
     dataDirectory: resolve(environment.POC_DATA_DIR ?? '.data/oss-community'), publicOrigin,
@@ -64,6 +82,7 @@ export function loadServerConfig(environment = process.env): ServerConfig {
       issuerUrl: origin(issuerUrl!),
       clientId, clientSecret, callbackUrl: environment.GITLAB_CALLBACK_URL?.trim() || `${publicOrigin}/api/auth/gitlab/callback`,
     } : null,
+    gitlabAccountLink, ...(gitlabAccountLinkError ? { gitlabAccountLinkError } : {}),
     wecomOAuth: wecomLogin ? {
       corpId: corpId!, agentId: agentId!, appSecret: appSecret!,
       callbackUrl: environment.WECOM_CALLBACK_URL?.trim() || `${publicOrigin}/api/auth/wecom/callback`,

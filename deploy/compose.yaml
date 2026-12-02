@@ -23,7 +23,9 @@ services:
       # 【二选一】gitlab：GitLab 登录和群组；wecom：企微登录和部门/标签。
       # 初次配置保留本地登录，验证成功后再关闭 PASSWORD_AUTH_ENABLED。
       OFFICE_IDENTITY_PROVIDER: "gitlab"
-      # 【选择 gitlab 时填写】OAuth 应用需同时勾选 read_user、read_api。
+      # 【GitLab 登录时必填】OAuth 应用需同时勾选 read_user、read_api。
+      # 选择 wecom 后，如需关联原 GitLab 账号，保留原 issuer、ID、Secret。
+      # 这只启用已登录账号的迁移验证，不开放 GitLab 登录入口。
       GITLAB_ISSUER_URL: ""
       GITLAB_CLIENT_ID: ""
       GITLAB_CLIENT_SECRET: ""

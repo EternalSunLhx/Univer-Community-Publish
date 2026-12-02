@@ -13,6 +13,7 @@ import type { CommunityCatalog, LocalOfficeAuthority } from './catalog.js';
 import { validNodeName } from './document-names.js';
 import type { WecomSharing } from './wecom-sharing.js';
 import { batchIds, trashSelectedNodes } from './batch-deletion.js';
+import { isRetiredAccount } from './account-status.js';
 
 export function nodeItem(node: NodeSummary, kind: OfficeKind = 'sheet') {
   return {
@@ -207,7 +208,8 @@ export function createCommunityRoutes(options: {
   });
   router.get('/users', async (request, response) => {
     const { user } = await authority.principal(request.headers.cookie);
-    response.json(await catalog.permissions.searchUsers(user.id, request.query.query));
+    const result = await catalog.permissions.searchUsers(user.id, request.query.query);
+    response.json({ ...result, users: result.users.filter(candidate => !isRetiredAccount(catalog.database.connection, candidate.id)) });
   });
 
   async function managedDocument(nodeId: string) {

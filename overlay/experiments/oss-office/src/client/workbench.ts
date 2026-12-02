@@ -96,10 +96,31 @@ export class Workbench {
       if (!this.session.authenticated) { this.renderLogin(); return; }
       await this.loadSpaces(); this.renderShell();
       await this.openRoute(parseRoute(location.href));
+      const url = new URL(location.href), migration = url.searchParams.get('accountMigration');
+      if (migration === 'review' || migration === 'failed') {
+        url.searchParams.delete('accountMigration');
+        history.replaceState(null, '', url.pathname + url.search + url.hash);
+        await this.dialogs.accountMigration(this.session, () => this.reloadAccount(), migration === 'failed');
+      }
     } catch (error) { this.root.innerHTML = `<main class="app-loading"><p class="ws-error">${html(error instanceof Error ? error.message : '无法连接服务器。')}</p><button class="ws-button" data-retry>重新连接</button></main>`; this.root.querySelector('[data-retry]')!.addEventListener('click', () => { void this.start(); }); }
   }
 
   private async loadSpaces() { this.spaces = (await this.request<{ spaces: SpaceItem[] }>('/api/spaces')).spaces; }
+
+  private async reloadAccount() {
+    if (this.disposed) return;
+    this.refreshController?.abort(); this.refreshController = undefined;
+    this.batchController?.abort(); this.batchController = undefined; this.batchBusy = false;
+    this.routeVersion++; this.editor?.dispose(); this.editor = null;
+    this.trashBrowser?.dispose(); this.trashBrowser = null;
+    this.currentNode = null; this.session = emptySession; this.spaces = []; this.route = {};
+    this.importing = false; this.openingCreate = null; this.search = ''; this.listingUnavailable = false;
+    this.page = { items: [], breadcrumbs: [], canCreate: false }; this.selected.clear(); this.batchFeedback = null;
+    this.root.removeEventListener('click', this.onClick); this.root.removeEventListener('input', this.onInput); this.root.removeEventListener('change', this.onChange);
+    history.replaceState(null, '', '/');
+    await this.start();
+    if (!this.disposed && this.session.authenticated) this.notify('企业微信已关联到原 OfficeLab 账号。');
+  }
 
   private renderLogin(register = false) {
     this.selected.clear(); this.batchFeedback = null; this.batchController?.abort(); this.batchController = undefined; this.batchBusy = false;
